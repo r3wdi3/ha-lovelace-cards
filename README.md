@@ -1,110 +1,103 @@
-# Home Assistant Energy Cards
+# Home Assistant Energy Cards v1.3.1
 
-Modulaire broncode voor de drie Lovelace-kaarttypen uit het aangeleverde `ha-lovelace-cards.js`-bestand. Tijdens ontwikkeling blijft iedere kaart zelfstandig; voor Home Assistant en HACS wordt alles gebundeld tot één JavaScript-bestand.
+Modulaire Lovelace-kaarten voor Zonneplan, PV-opwek en Victron. De broncode staat per kaart onder `src/cards/`; `npm run build` maakt het ene HACS-bestand `dist/ha-lovelace-cards.js`.
+
+## Hersteld in v1.3.1
+
+- Klikbare Zonneplan-kwartierkolommen zijn terug.
+- Het geselecteerde kwartier krijgt een duidelijke rand en toont tijd, prijs en kale prijs.
+- Kwartieren die goedkoper zijn dan het geselecteerde kwartier worden gemarkeerd.
+- De goedkoopste aaneengesloten periode wordt berekend; standaard vier kwartieren (één uur).
+- De Victron MultiPlus-II-kaart is als vierde module toegevoegd.
+- Alle zichtbare versies, de bundelheader en `package.json` staan op `1.3.1`.
+- De regressietest controleert expliciet kaartregistratie, kwartierinteractie, Victron-aggregatie en versies.
+- De workflow gebruikt Node.js 24 en uploadt het releasebestand met GitHub CLI, zonder de verouderde Node.js 20-actions uit de oude workflow.
 
 ## Kaarten
 
-- `custom:opwek-forecast-card`
 - `custom:zonneplan-price-card`
 - `custom:zonneplan-sustainability-card`
+- `custom:opwek-forecast-card`
+- `custom:victron-efficiency-card`
 
-## Mappen
-
-```text
-home-assistant-energy-cards/
-├── .github/workflows/release.yml
-├── dist/
-│   └── ha-lovelace-cards.js
-├── examples/dashboard.yaml
-├── scripts/
-│   ├── build.mjs
-│   ├── verify.mjs
-│   └── verify-source.mjs
-├── src/
-│   ├── cards/
-│   │   ├── opwek-forecast-card.js
-│   │   ├── zonneplan-price-card.js
-│   │   └── zonneplan-sustainability-card.js
-│   ├── components/card-registry.js
-│   ├── constants/zonneplan.js
-│   ├── styles/zonneplan-base-style.js
-│   ├── utils/
-│   │   ├── opwek.js
-│   │   └── zonneplan.js
-│   └── index.js
-├── .gitignore
-├── hacs.json
-├── package-lock.json
-└── package.json
-```
-
-## Ontwikkelen
-
-Vereisten: Node.js 20 of nieuwer.
+## Bouwen en testen
 
 ```bash
 npm ci
 npm test
 ```
 
-`npm test` bouwt het distributiebestand en controleert of alle drie de custom elements en kaartpicker-items exact één keer worden geregistreerd.
+`npm test` bouwt eerst `dist/ha-lovelace-cards.js` en controleert daarna:
 
-Pas alleen bestanden onder `src/` aan. `dist/ha-lovelace-cards.js` is gegenereerd en wordt bij iedere build overschreven.
+1. JavaScript-syntaxis;
+2. registratie van alle vier kaarten;
+3. aanwezigheid en berekening van de kwartierselectie;
+4. tijdgewogen Victron-aggregatie;
+5. de 50W-stand-byregel;
+6. versieconsistentie;
+7. de releaseworkflow.
 
-### Nieuwe kaart toevoegen
+## Zonneplan-prijskaart
 
-1. Maak `src/cards/mijn-nieuwe-card.js`.
-2. Registreer de kaart via `registerCard()` uit `src/components/card-registry.js`.
-3. Importeer de module in `src/index.js`.
-4. Voeg de kaart toe aan `scripts/verify.mjs`.
-5. Voer `npm test` uit.
-
-## Bouwen
-
-```bash
-npm run build
+```yaml
+type: custom:zonneplan-price-card
+entity: sensor.zonneplan_current_electricity_tariff
+show_bare_price: true
+cheap_block_quarters: 4
 ```
 
-Uitvoer:
+Klik of tik op een kwartierkolom. Nogmaals klikken wist de selectie. Met toetsenbord werkt `Enter` of de spatiebalk. `cheap_block_quarters` bepaalt de lengte van de goedkoopste aaneengesloten periode.
+
+## Victron-kaart
+
+```yaml
+type: custom:victron-efficiency-card
+title: Victron MultiPlus-II Efficiëntie
+subtitle: Omvormer & accu · 5-minutenwaarden
+
+efficiency_entity: sensor.victron_omvormer_efficientie
+power_entity: sensor.jk_bms_power
+
+hours_to_show: 24
+aggregation_minutes: 5
+power_threshold: 50
+refresh_interval: 60
+chart_height: 330
+
+efficiency_color: "#34d399"
+charge_color: "#38bdf8"
+discharge_color: "#818cf8"
+inactive_color: "#64748b"
+positive_label: Laden
+negative_label: Ontladen
+show_legend: true
+show_stats: true
+```
+
+De kaart haalt Home Assistant-historie op, berekent tijdgewogen vijfminutenwaarden en zet efficiëntie op `0%` wanneer `abs(accuvermogen) < power_threshold`. Het gemiddelde rendement gebruikt alleen actieve blokken.
+
+Rapporteert jouw BMS de richting omgekeerd, wissel dan alleen de labels:
+
+```yaml
+positive_label: Ontladen
+negative_label: Laden
+```
+
+## Publiceren via GitHub/HACS
+
+1. Vervang de repository-inhoud door deze mapstructuur.
+2. Commit en push naar een branch.
+3. Open een pull request; de build- en regressietest starten automatisch.
+4. Merge pas als de check groen is.
+5. Publiceer release/tag `v1.3.1`.
+6. De workflow bouwt opnieuw en voegt `dist/ha-lovelace-cards.js` toe aan de release.
+7. Werk de repository in HACS bij.
+8. Voer in Home Assistant een harde browserrefresh uit.
+
+De HACS-resource blijft:
 
 ```text
-dist/ha-lovelace-cards.js
+/hacsfiles/ha-lovelace-cards/ha-lovelace-cards.js
 ```
 
-Het buildscript gebruikt alleen Node.js en heeft geen externe bundler of runtime-afhankelijkheden.
-
-## GitHub en releases
-
-1. Commit en push de volledige repository, inclusief `dist/` en `package-lock.json`.
-2. Verhoog voor een nieuwe release de versie in `package.json`.
-3. Voer `npm test` uit en commit de nieuwe build.
-4. Maak en publiceer in GitHub een tag/release, bijvoorbeeld `v1.2.0`.
-5. De meegeleverde workflow bouwt opnieuw, test de registratie en voegt `ha-lovelace-cards.js` als release-asset toe.
-
-`hacs.json` verwijst naar die bestandsnaam, zodat HACS één resource installeert voor alle kaarten.
-
-## Handmatig installeren
-
-Kopieer `dist/ha-lovelace-cards.js` naar bijvoorbeeld:
-
-```text
-/config/www/community/home-assistant-energy-cards/ha-lovelace-cards.js
-```
-
-Registreer daarna één JavaScript-module:
-
-```text
-/local/community/home-assistant-energy-cards/ha-lovelace-cards.js?v=1.2.0
-```
-
-Verwijder oude losse resources pas nadat de gezamenlijke resource werkt; anders kan Home Assistant hetzelfde custom element dubbel proberen te registreren. De kaart-YAML zelf hoeft niet te veranderen. Zie `examples/dashboard.yaml`.
-
-## Versiebeheer
-
-Gebruik SemVer:
-
-- patch (`1.2.1`) voor bugfixes;
-- minor (`1.3.0`) voor compatibele functies of een nieuwe kaart;
-- major (`2.0.0`) voor incompatibele YAML- of kaarttypewijzigingen.
-
-Deze modularisering verandert de bestaande kaarttypen niet; zij is bedoeld als onderhoudbare basis voor volgende versies.
+Voeg eventueel `?v=1.3.1` toe om browsercache te omzeilen.

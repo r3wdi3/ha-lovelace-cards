@@ -1,10 +1,6 @@
 name: Build and Release
 
 on:
-  push:
-    branches:
-      - feature/modular-structure
-
   pull_request:
     branches:
       - main
@@ -16,7 +12,7 @@ on:
       - published
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -24,10 +20,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -41,6 +37,9 @@ jobs:
       - name: Build JavaScript bundle
         run: npm run build
 
+      - name: Verify bundle exists
+        run: test -s dist/ha-lovelace-cards.js
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -50,6 +49,6 @@ jobs:
 
       - name: Attach bundle to GitHub release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/ha-lovelace-cards.js
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist/ha-lovelace-cards.js --clobber

@@ -1,33 +1,25 @@
-# Vervang de voorbeeldsensor bij de Zonneplan-kaarten door jouw eigen entity_id.
-# De Opwek-configuratie gebruikt de sensoren uit de bestaande kaart.
+# Zonneplan kwartierprijzen
+type: custom:zonneplan-price-card
+entity: sensor.zonneplan_current_electricity_tariff
+show_bare_price: true
+cheap_block_quarters: 4
 
-type: vertical-stack
-cards:
-  - type: custom:zonneplan-price-card
-    title: Stroomprijzen
-    entity: sensor.jouw_zonneplan_sensor
-    time_zone: Europe/Amsterdam
-    show_bare_price: true
-    price_limits:
-      cheap_below: 0.28
-      normal_below: 0.38
-      high_below: 0.42
-
-  - type: custom:zonneplan-sustainability-card
-    title: Duurzaamheid
-    entity: sensor.jouw_zonneplan_sensor
-    time_zone: Europe/Amsterdam
-    sync_id: zonneplan-energy
-
-  - type: custom:opwek-forecast-card
-    title: Opwek & voorspelling
-    actual_entity: sensor.huawei_sun2000_power_total
-    daily_energy_entity: sensor.huawei_pv_opbrengst_vandaag
-    forecast_today_entities:
-      - sensor.solar_forecast_voorkant_energy_production_today
-      - sensor.solar_forecast_zijkant_energy_production_today
-    forecast_tomorrow_entities:
-      - sensor.solar_forecast_voorkant_energy_production_tomorrow
-      - sensor.solar_forecast_zijkant_energy_production_tomorrow
-    refresh_interval: 600
-    resample_minutes: 30
+# Victron MultiPlus-II
+type: custom:victron-efficiency-card
+title: Victron MultiPlus-II Efficiëntie
+subtitle: Omvormer & accu · 5-minutenwaarden
+efficiency_entity: sensor.victron_omvormer_efficientie
+power_entity: sensor.jk_bms_power
+hours_to_show: 24
+aggregation_minutes: 5
+power_threshold: 50
+refresh_interval: 60
+chart_height: 330
+efficiency_color: "#34d399"
+charge_color: "#38bdf8"
+discharge_color: "#818cf8"
+inactive_color: "#64748b"
+positive_label: Laden
+negative_label: Ontladen
+show_legend: true
+show_stats: true
