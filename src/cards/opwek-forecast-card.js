@@ -1,0 +1,802 @@
+import { registerCard } from "../components/card-registry.js";
+import {
+  asArray,
+  finiteNumber,
+  clamp,
+  escapeHtml,
+  startOfLocalDay,
+  addDays,
+  sameLocalDay,
+  parseTimestamp,
+  powerToWatts,
+  energyToKwh,
+  formatNumber,
+  formatEnergy,
+  formatPower,
+  formatAxisPower,
+  niceMaximum,
+  pathFromPoints,
+  nearestPoint,
+} from "../utils/opwek.js";
+
+export const OPWEK_FORECAST_CARD_VERSION = "1.1.0";
+
+export class OpwekForecastCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = null;
+    this._hass = null;
+    this._day = "today";
+    this._actualPoints = [];
+    this._historyError = "";
+    this._loadingHistory = false;
+    this._refreshTimer = null;
+    this._refreshPromise = null;
+    this._lastStateSignature = "";
+    this._gradientId = `forecast-area-${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Opwek & voorspelling",
+      actual_entity: "sensor.huawei_sun2000_power_total",
+      daily_energy_entity: "sensor.huawei_pv_opbrengst_vandaag",
+      forecast_today_entities: [
+        "sensor.solar_forecast_voorkant_energy_production_today",
+        "sensor.solar_forecast_zijkant_energy_production_today",
+      ],
+      forecast_tomorrow_entities: [
+        "sensor.solar_forecast_voorkant_energy_production_tomorrow",
+        "sensor.solar_forecast_zijkant_energy_production_tomorrow",
+      ],
+      refresh_interval: 600,
+      resample_minutes: 30,
+    };
+  }
+
+  setConfig(config) {
+    if (!config || !config.actual_entity) {
+      throw new Error("actual_entity is verplicht");
+    }
+
+    const todayEntities = asArray(config.forecast_today_entities);
+    const tomorrowEntities = asArray(config.forecast_tomorrow_entities);
+    const legacyEntities = asArray(config.forecast_entities);
+    if (!todayEntities.length && !tomorrowEntities.length && !legacyEntities.length) {
+      throw new Error("Configureer forecast_today_entities, forecast_tomorrow_entities of forecast_entities");
+    }
+
+    this._config = {
+      title: "Opwek & voorspelling",
+      subtitle: "Huawei + Open-Meteo",
+      daily_energy_entity: "sensor.huawei_pv_opbrengst_vandaag",
+      refresh_interval: 600,
+      resample_minutes: 30,
+      chart_height: 310,
+      actual_color: "#d6a552",
+      forecast_color: "#55d6ff",
+      accent_color: "#f2bd4f",
+      show_live_details: true,
+      ...config,
+      forecast_today_entities: todayEntities,
+      forecast_tomorrow_entities: tomorrowEntities,
+      forecast_entities: legacyEntities,
+    };
+
+    this._day = "today";
+    this._actualPoints = [];
+    this._historyError = "";
+    this._restartTimer();
+    this._render();
+    this._requestRefresh(true);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config) return;
+
+    const signature = this._stateSignature();
+    const firstLoad = !this._lastStateSignature;
+    if (signature !== this._lastStateSignature) {
+      this._lastStateSignature = signature;
+      this._render();
+    }
+    if (firstLoad) this._requestRefresh(true);
+  }
+
+  getCardSize() {
+    return 7;
+  }
+
+  connectedCallback() {
+    this._restartTimer();
+    this._requestRefresh(true);
+  }
+
+  disconnectedCallback() {
+    if (this._refreshTimer) window.clearInterval(this._refreshTimer);
+    this._refreshTimer = null;
+  }
+
+  _restartTimer() {
+    if (this._refreshTimer) window.clearInterval(this._refreshTimer);
+    if (!this.isConnected || !this._config) return;
+    const seconds = Math.max(30, finiteNumber(this._config.refresh_interval) || 600);
+    this._refreshTimer = window.setInterval(() => this._requestRefresh(true), seconds * 1000);
+  }
+
+  _stateSignature() {
+    if (!this._hass || !this._config) return "";
+    const ids = [
+      this._config.actual_entity,
+      this._config.daily_energy_entity,
+      ...this._allForecastEntityIds(),
+    ].filter(Boolean);
+    return ids.map((id) => {
+      const state = this._hass.states[id];
+      return state ? `${id}:${state.state}:${state.last_updated || ""}` : `${id}:missing`;
+    }).join("|");
+  }
+
+  _allForecastEntityIds() {
+    const ids = [
+      ...this._config.forecast_today_entities,
+      ...this._config.forecast_tomorrow_entities,
+      ...this._config.forecast_entities,
+    ];
+    return [...new Set(ids)];
+  }
+
+  _forecastIdsForDay(day) {
+    const explicit = day === "today"
+      ? this._config.forecast_today_entities
+      : this._config.forecast_tomorrow_entities;
+    if (explicit.length) return explicit;
+
+    const suffix = day === "today" ? "today" : "tomorrow";
+    const matching = this._config.forecast_entities.filter((id) => {
+      const normalized = id.toLowerCase();
+      return normalized.includes(`_${suffix}`) || normalized.endsWith(suffix);
+    });
+    return matching.length ? matching : this._config.forecast_entities;
+  }
+
+  _dayRange(day) {
+    const today = startOfLocalDay(new Date());
+    const start = day === "tomorrow" ? addDays(today, 1) : today;
+    return { start, end: addDays(start, 1) };
+  }
+
+  _forecastPoints(day = null) {
+    if (!this._hass) return [];
+    const entityIds = day ? this._forecastIdsForDay(day) : this._allForecastEntityIds();
+    const totals = new Map();
+
+    entityIds.forEach((id) => {
+      const state = this._hass.states[id];
+      const watts = state && state.attributes ? state.attributes.watts : null;
+      if (!watts || typeof watts !== "object") return;
+
+      Object.entries(watts).forEach(([rawTimestamp, rawPower]) => {
+        const date = parseTimestamp(rawTimestamp);
+        const power = finiteNumber(rawPower);
+        if (!date || power == null) return;
+        const timestamp = date.getTime();
+        totals.set(timestamp, (totals.get(timestamp) || 0) + power);
+      });
+    });
+
+    return [...totals.entries()]
+      .map(([timestamp, power]) => ({ x: new Date(timestamp), y: Math.max(0, power) }))
+      .sort((left, right) => left.x - right.x);
+  }
+
+  _forecastPointsForDay(day) {
+    const range = this._dayRange(day);
+    return this._forecastPoints(day).filter((point) => point.x >= range.start && point.x < range.end);
+  }
+
+  _expectedEnergy(day, points) {
+    if (!this._hass) return null;
+    const ids = this._forecastIdsForDay(day);
+    let total = 0;
+    let count = 0;
+
+    ids.forEach((id) => {
+      const state = this._hass.states[id];
+      if (!state) return;
+      const energy = energyToKwh(state.state, state.attributes && state.attributes.unit_of_measurement);
+      if (energy == null) return;
+      total += energy;
+      count += 1;
+    });
+
+    if (count) return total;
+    return this._integrateForecast(points, day);
+  }
+
+  _integrateForecast(points, day) {
+    if (!points.length) return null;
+    const range = this._dayRange(day);
+    const sorted = points.slice().sort((left, right) => left.x - right.x);
+    const bounded = [];
+
+    if (sorted[0].x.getTime() > range.start.getTime()) {
+      bounded.push({ x: range.start, y: 0 });
+    }
+    bounded.push(...sorted);
+    if (sorted[sorted.length - 1].x.getTime() < range.end.getTime()) {
+      bounded.push({ x: range.end, y: 0 });
+    }
+
+    let wattHours = 0;
+    for (let index = 1; index < bounded.length; index += 1) {
+      const left = bounded[index - 1];
+      const right = bounded[index];
+      const hours = (right.x.getTime() - left.x.getTime()) / 3600000;
+      if (hours <= 0 || hours > 6) continue;
+      wattHours += ((left.y + right.y) / 2) * hours;
+    }
+    return wattHours / 1000;
+  }
+
+  _actualEnergyToday() {
+    if (!this._hass || !this._config.daily_energy_entity) return null;
+    const state = this._hass.states[this._config.daily_energy_entity];
+    if (!state) return null;
+    return energyToKwh(state.state, state.attributes && state.attributes.unit_of_measurement);
+  }
+
+  _actualPowerNow() {
+    if (!this._hass) return null;
+    const state = this._hass.states[this._config.actual_entity];
+    if (!state) return null;
+    return powerToWatts(state.state, state.attributes && state.attributes.unit_of_measurement);
+  }
+
+  async _requestRefresh(fetchHistory) {
+    if (!this._config || !this._hass) return;
+    if (this._refreshPromise) return this._refreshPromise;
+
+    this._refreshPromise = this._refresh(fetchHistory)
+      .catch((error) => {
+        this._historyError = error && error.message ? error.message : String(error);
+        this._loadingHistory = false;
+        this._render();
+      })
+      .finally(() => {
+        this._refreshPromise = null;
+      });
+    return this._refreshPromise;
+  }
+
+  async _refresh(fetchHistory) {
+    const requestedDay = this._day;
+    if (fetchHistory && requestedDay === "today") {
+      this._loadingHistory = true;
+      this._render();
+      try {
+        const points = await this._loadActualHistory();
+        if (this._day === requestedDay) {
+          this._actualPoints = points;
+          this._historyError = "";
+        }
+      } catch (error) {
+        if (this._day === requestedDay) {
+          this._actualPoints = [];
+          this._historyError = error && error.message ? error.message : String(error);
+        }
+      }
+      this._loadingHistory = false;
+    } else if (requestedDay === "tomorrow") {
+      this._actualPoints = [];
+      this._historyError = "";
+    }
+    this._render();
+  }
+
+  async _loadActualHistory() {
+    if (!this._hass || typeof this._hass.callApi !== "function") return [];
+    const range = this._dayRange("today");
+    const now = new Date();
+    const end = now < range.end ? now : range.end;
+    const entity = this._config.actual_entity;
+    const url = `history/period/${range.start.toISOString()}`
+      + `?filter_entity_id=${encodeURIComponent(entity)}`
+      + `&end_time=${encodeURIComponent(end.toISOString())}`
+      + "&no_attributes";
+    const response = await this._hass.callApi("GET", url);
+    const states = Array.isArray(response) && Array.isArray(response[0]) ? response[0] : [];
+    const unit = this._hass.states[entity]
+      && this._hass.states[entity].attributes
+      && this._hass.states[entity].attributes.unit_of_measurement;
+
+    const samples = states.map((item) => {
+      const timestamp = parseTimestamp(item.last_changed || item.last_updated || item.lu);
+      const watts = powerToWatts(item.state != null ? item.state : item.s, unit);
+      return timestamp && watts != null ? { x: timestamp, y: Math.max(0, watts) } : null;
+    }).filter(Boolean).sort((left, right) => left.x - right.x);
+
+    return this._resampleHistory(samples, range.start, end);
+  }
+
+  _resampleHistory(samples, start, end) {
+    if (!samples.length || end <= start) return [];
+    const minutes = clamp(finiteNumber(this._config.resample_minutes) || 30, 5, 120);
+    const binMs = minutes * 60 * 1000;
+    const result = [];
+    let sampleIndex = 0;
+    let currentValue = 0;
+
+    while (sampleIndex < samples.length && samples[sampleIndex].x <= start) {
+      currentValue = samples[sampleIndex].y;
+      sampleIndex += 1;
+    }
+
+    for (let binStartMs = start.getTime(); binStartMs < end.getTime(); binStartMs += binMs) {
+      const binEndMs = Math.min(binStartMs + binMs, end.getTime());
+      let cursor = binStartMs;
+      let weighted = 0;
+      let covered = 0;
+
+      while (sampleIndex < samples.length && samples[sampleIndex].x.getTime() < binEndMs) {
+        const changeMs = Math.max(cursor, samples[sampleIndex].x.getTime());
+        if (changeMs > cursor) {
+          weighted += currentValue * (changeMs - cursor);
+          covered += changeMs - cursor;
+        }
+        currentValue = samples[sampleIndex].y;
+        cursor = changeMs;
+        sampleIndex += 1;
+      }
+
+      if (binEndMs > cursor) {
+        weighted += currentValue * (binEndMs - cursor);
+        covered += binEndMs - cursor;
+      }
+
+      if (covered > 0) {
+        result.push({
+          x: new Date((binStartMs + binEndMs) / 2),
+          y: weighted / covered,
+          start: new Date(binStartMs),
+          end: new Date(binEndMs),
+        });
+      }
+    }
+    return result;
+  }
+
+  _model() {
+    const forecast = this._forecastPointsForDay(this._day);
+    const tomorrowPoints = this._forecastPointsForDay("tomorrow");
+    const expected = this._expectedEnergy(this._day, forecast);
+    const actualEnergy = this._day === "today" ? this._actualEnergyToday() : null;
+    const progress = this._day === "today" && actualEnergy != null && expected != null && expected > 0
+      ? (actualEnergy / expected) * 100
+      : null;
+    const now = new Date();
+    const forecastNow = this._day === "today" ? nearestPoint(forecast, now.getTime()) : null;
+    const forecastPeak = forecast.length ? Math.max(...forecast.map((point) => point.y)) : null;
+    const tomorrowExpected = this._expectedEnergy("tomorrow", tomorrowPoints);
+    const tomorrowAvailable = tomorrowPoints.length > 0 || tomorrowExpected != null;
+
+    return {
+      forecast,
+      actual: this._day === "today" ? this._actualPoints : [],
+      expected,
+      actualEnergy,
+      progress,
+      actualPower: this._day === "today" ? this._actualPowerNow() : null,
+      forecastNow: forecastNow ? forecastNow.y : null,
+      forecastPeak,
+      tomorrowAvailable,
+    };
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    if (!this._config) {
+      this.shadowRoot.innerHTML = "";
+      return;
+    }
+
+    if (!this._hass) {
+      this.shadowRoot.innerHTML = `<ha-card><div class="initial">Wachten op Home Assistant...</div></ha-card>${this._styles()}`;
+      return;
+    }
+
+    let activeModel = this._model();
+    if (this._day === "tomorrow" && !activeModel.tomorrowAvailable) {
+      this._day = "today";
+      activeModel = this._model();
+    }
+    const tomorrowDisabled = !activeModel.tomorrowAvailable;
+    const chart = this._chartMarkup(activeModel);
+    const progressText = Number.isFinite(activeModel.progress)
+      ? `${formatNumber(activeModel.progress, 0)}%`
+      : "--";
+    const progressClass = Number.isFinite(activeModel.progress) && activeModel.progress >= 100 ? " complete" : "";
+    const actualSub = this._day === "today" ? "Werkelijke dagopbrengst" : "Nog niet beschikbaar";
+    const progressSub = this._day === "today" ? "Van de dagverwachting" : "Na productie beschikbaar";
+    const tomorrowTitle = tomorrowDisabled ? "Nog geen voorspelling voor morgen" : "Toon morgen";
+
+    this.shadowRoot.innerHTML = `
+      ${this._styles()}
+      <ha-card>
+        <div class="card-shell">
+          <header>
+            <div class="heading">
+              <div class="sun-mark" aria-hidden="true">&#9728;</div>
+              <div>
+                <h2>${escapeHtml(this._config.title)}</h2>
+                <p>${escapeHtml(this._config.subtitle)}</p>
+              </div>
+            </div>
+            <div class="day-switch" role="group" aria-label="Dagselectie">
+              <button class="day-button ${this._day === "today" ? "active" : ""}" data-day="today">Vandaag</button>
+              <button class="day-button ${this._day === "tomorrow" ? "active" : ""}" data-day="tomorrow" ${tomorrowDisabled ? "disabled" : ""} title="${tomorrowTitle}">Morgen</button>
+            </div>
+          </header>
+
+          <section class="stats" aria-label="Dagopbrengst">
+            <article class="stat actual-stat">
+              <span class="stat-label">Vandaag opgewekt</span>
+              <strong>${this._day === "today" ? formatEnergy(activeModel.actualEnergy) : "--"}</strong>
+              <small>${actualSub}</small>
+            </article>
+            <article class="stat forecast-stat">
+              <span class="stat-label">Verwacht totaal</span>
+              <strong>${formatEnergy(activeModel.expected)}</strong>
+              <small>${this._day === "today" ? "Voorspelling voor vandaag" : "Voorspelling voor morgen"}</small>
+            </article>
+            <article class="stat progress-stat${progressClass}">
+              <span class="stat-label">Voortgang</span>
+              <strong>${progressText}</strong>
+              <small>${progressSub}</small>
+            </article>
+          </section>
+
+          <section class="chart-section">
+            <div class="chart-heading">
+              <div class="legend">
+                <span><i class="legend-bar"></i>Werkelijke opwek</span>
+                <span><i class="legend-line"></i>Verwachte opwek</span>
+              </div>
+              ${this._loadingHistory ? '<span class="loading">Historie laden...</span>' : ""}
+            </div>
+            ${chart}
+            ${this._historyError ? `<div class="warning">Werkelijke historie kon niet worden geladen: ${escapeHtml(this._historyError)}</div>` : ""}
+          </section>
+
+          ${this._config.show_live_details === false ? "" : `
+            <footer class="live-details">
+              <span><b>Nu</b>${formatPower(activeModel.actualPower)}</span>
+              <span><b>Verwacht nu</b>${formatPower(activeModel.forecastNow)}</span>
+              <span><b>Voorspelde piek</b>${formatPower(activeModel.forecastPeak)}</span>
+            </footer>
+          `}
+        </div>
+      </ha-card>
+    `;
+
+    this._attachEvents(activeModel);
+  }
+
+  _chartMarkup(model) {
+    const height = clamp(finiteNumber(this._config.chart_height) || 310, 220, 500);
+    const width = 1000;
+    const plot = { left: 74, right: 24, top: 18, bottom: 45 };
+    const plotWidth = width - plot.left - plot.right;
+    const plotHeight = height - plot.top - plot.bottom;
+    const range = this._dayRange(this._day);
+    const startMs = range.start.getTime();
+    const endMs = range.end.getTime();
+    const values = [
+      ...model.forecast.map((point) => point.y),
+      ...model.actual.map((point) => point.y),
+    ];
+    const yMax = niceMaximum(values.length ? Math.max(...values) : 0);
+    const xScale = (timestamp) => plot.left + ((timestamp - startMs) / (endMs - startMs)) * plotWidth;
+    const yScale = (value) => plot.top + plotHeight - (clamp(value, 0, yMax) / yMax) * plotHeight;
+    const forecastPath = pathFromPoints(model.forecast, xScale, yScale);
+    const areaPath = forecastPath
+      ? `${forecastPath} L${xScale(model.forecast[model.forecast.length - 1].x.getTime()).toFixed(2)},${(plot.top + plotHeight).toFixed(2)} L${xScale(model.forecast[0].x.getTime()).toFixed(2)},${(plot.top + plotHeight).toFixed(2)} Z`
+      : "";
+
+    const grid = [];
+    for (let index = 0; index <= 4; index += 1) {
+      const value = (yMax / 4) * index;
+      const y = yScale(value);
+      grid.push(`<line class="grid-line" x1="${plot.left}" y1="${y}" x2="${width - plot.right}" y2="${y}"></line>`);
+      grid.push(`<text class="axis-label y-label" x="${plot.left - 12}" y="${y + 4}" text-anchor="end">${escapeHtml(formatAxisPower(value))}</text>`);
+    }
+
+    const xLabels = [0, 6, 12, 18, 24].map((hour) => {
+      const timestamp = startMs + (hour / 24) * (endMs - startMs);
+      const x = xScale(timestamp);
+      return `<text class="axis-label" x="${x}" y="${height - 14}" text-anchor="${hour === 0 ? "start" : hour === 24 ? "end" : "middle"}">${String(hour).padStart(2, "0")}:00</text>`;
+    }).join("");
+
+    const minutes = clamp(finiteNumber(this._config.resample_minutes) || 30, 5, 120);
+    const nominalBarWidth = (minutes / (24 * 60)) * plotWidth;
+    const bars = model.actual.map((point) => {
+      const x = xScale(point.x.getTime());
+      const y = yScale(point.y);
+      const barWidth = Math.max(2, nominalBarWidth * 0.72);
+      const barHeight = plot.top + plotHeight - y;
+      return `<rect class="actual-bar" x="${(x - barWidth / 2).toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth.toFixed(2)}" height="${Math.max(0, barHeight).toFixed(2)}" rx="3"></rect>`;
+    }).join("");
+
+    const now = new Date();
+    const nowLine = this._day === "today" && now >= range.start && now < range.end
+      ? `<line class="now-line" x1="${xScale(now.getTime())}" y1="${plot.top}" x2="${xScale(now.getTime())}" y2="${plot.top + plotHeight}"></line><text class="now-label" x="${xScale(now.getTime())}" y="${plot.top + 11}" text-anchor="middle">NU</text>`
+      : "";
+
+    const empty = !model.forecast.length && !model.actual.length
+      ? `<div class="empty">Geen grafiekgegevens voor ${this._day === "today" ? "vandaag" : "morgen"}.</div>`
+      : "";
+
+    return `
+      <div class="chart-wrap" style="--chart-height:${height}px">
+        <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Werkelijke en verwachte zonneopwek">
+          <defs>
+            <linearGradient id="${this._gradientId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${escapeHtml(this._config.forecast_color)}" stop-opacity="0.22"></stop>
+              <stop offset="100%" stop-color="${escapeHtml(this._config.forecast_color)}" stop-opacity="0"></stop>
+            </linearGradient>
+          </defs>
+          <g>${grid.join("")}</g>
+          ${areaPath ? `<path class="forecast-area" fill="url(#${this._gradientId})" d="${areaPath}"></path>` : ""}
+          <g>${bars}</g>
+          ${forecastPath ? `<path class="forecast-line" d="${forecastPath}"></path>` : ""}
+          ${nowLine}
+          <g>${xLabels}</g>
+          <rect class="chart-hit" x="${plot.left}" y="${plot.top}" width="${plotWidth}" height="${plotHeight}" data-start="${startMs}" data-end="${endMs}" data-left="${plot.left}" data-width="${plotWidth}"></rect>
+        </svg>
+        <div class="tooltip" hidden></div>
+        ${empty}
+      </div>
+    `;
+  }
+
+  _attachEvents(model) {
+    this.shadowRoot.querySelectorAll(".day-button").forEach((button) => {
+      button.addEventListener("click", () => {
+        const day = button.dataset.day;
+        if (!day || button.disabled || day === this._day) return;
+        this._day = day;
+        this._actualPoints = [];
+        this._render();
+        this._requestRefresh(day === "today");
+      });
+    });
+
+    const hit = this.shadowRoot.querySelector(".chart-hit");
+    const tooltip = this.shadowRoot.querySelector(".tooltip");
+    const wrapper = this.shadowRoot.querySelector(".chart-wrap");
+    if (!hit || !tooltip || !wrapper) return;
+
+    hit.addEventListener("pointermove", (event) => {
+      const svg = hit.ownerSVGElement;
+      const svgRect = svg.getBoundingClientRect();
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const viewX = ((event.clientX - svgRect.left) / svgRect.width) * 1000;
+      const plotLeft = Number(hit.dataset.left);
+      const plotWidth = Number(hit.dataset.width);
+      const ratio = clamp((viewX - plotLeft) / plotWidth, 0, 1);
+      const timestamp = Number(hit.dataset.start) + ratio * (Number(hit.dataset.end) - Number(hit.dataset.start));
+      const forecast = nearestPoint(model.forecast, timestamp);
+      const actual = nearestPoint(model.actual, timestamp);
+      const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(timestamp));
+      tooltip.innerHTML = `
+        <b>${escapeHtml(time)}</b>
+        <span><i class="tip-actual"></i>Werkelijk: ${formatPower(actual && actual.y)}</span>
+        <span><i class="tip-forecast"></i>Verwacht: ${formatPower(forecast && forecast.y)}</span>
+      `;
+      tooltip.hidden = false;
+      const desiredLeft = event.clientX - wrapperRect.left + 14;
+      tooltip.style.left = `${clamp(desiredLeft, 8, Math.max(8, wrapperRect.width - 190))}px`;
+      tooltip.style.top = `${clamp(event.clientY - wrapperRect.top - 54, 8, Math.max(8, wrapperRect.height - 96))}px`;
+    });
+
+    hit.addEventListener("pointerleave", () => {
+      tooltip.hidden = true;
+    });
+  }
+
+  _styles() {
+    const actual = escapeHtml(this._config ? this._config.actual_color : "#d6a552");
+    const forecast = escapeHtml(this._config ? this._config.forecast_color : "#55d6ff");
+    const accent = escapeHtml(this._config ? this._config.accent_color : "#f2bd4f");
+    return `
+      <style>
+        :host {
+          display: block;
+          --actual: ${actual};
+          --forecast: ${forecast};
+          --accent: ${accent};
+          --surface: color-mix(in srgb, var(--card-background-color, #111827) 92%, white 8%);
+          --surface-strong: color-mix(in srgb, var(--card-background-color, #111827) 84%, white 16%);
+          --muted: var(--secondary-text-color, #94a3b8);
+          --text: var(--primary-text-color, #f8fafc);
+          --divider: color-mix(in srgb, var(--divider-color, #334155) 65%, transparent 35%);
+        }
+        * { box-sizing: border-box; }
+        ha-card {
+          overflow: hidden;
+          color: var(--text);
+          background:
+            radial-gradient(circle at 5% 0%, color-mix(in srgb, var(--accent) 12%, transparent 88%), transparent 34%),
+            var(--ha-card-background, var(--card-background-color, #111827));
+        }
+        .card-shell { padding: 22px; }
+        .initial { padding: 28px; color: var(--muted); }
+        header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 18px;
+          margin-bottom: 18px;
+        }
+        .heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .sun-mark {
+          display: grid;
+          place-items: center;
+          width: 42px;
+          height: 42px;
+          flex: 0 0 42px;
+          border-radius: 14px;
+          color: var(--accent);
+          background: color-mix(in srgb, var(--accent) 13%, transparent 87%);
+          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 23%, transparent 77%);
+          font-size: 25px;
+        }
+        h2 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 720; letter-spacing: -0.02em; }
+        header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+        .day-switch {
+          display: flex;
+          gap: 4px;
+          padding: 4px;
+          border-radius: 12px;
+          background: color-mix(in srgb, var(--surface-strong) 85%, transparent 15%);
+          border: 1px solid var(--divider);
+        }
+        .day-button {
+          border: 0;
+          border-radius: 9px;
+          padding: 8px 13px;
+          font: inherit;
+          font-size: 12px;
+          font-weight: 650;
+          color: var(--muted);
+          background: transparent;
+          cursor: pointer;
+          transition: 160ms ease;
+        }
+        .day-button:hover:not(:disabled) { color: var(--text); }
+        .day-button.active {
+          color: #111827;
+          background: var(--accent);
+          box-shadow: 0 5px 16px color-mix(in srgb, var(--accent) 24%, transparent 76%);
+        }
+        .day-button:disabled { opacity: 0.34; cursor: not-allowed; }
+        .stats {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 10px;
+          margin-bottom: 18px;
+        }
+        .stat {
+          position: relative;
+          min-width: 0;
+          padding: 14px 15px 13px;
+          border: 1px solid var(--divider);
+          border-radius: 14px;
+          background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--surface) 75%, transparent 25%));
+          overflow: hidden;
+        }
+        .stat::before {
+          content: "";
+          position: absolute;
+          inset: 0 auto 0 0;
+          width: 3px;
+          background: var(--actual);
+        }
+        .forecast-stat::before { background: var(--forecast); }
+        .progress-stat::before { background: var(--accent); }
+        .progress-stat.complete::before { background: #22c55e; }
+        .stat-label { display: block; color: var(--muted); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.055em; }
+        .stat strong { display: block; margin-top: 7px; font-size: clamp(18px, 3vw, 25px); line-height: 1; letter-spacing: -0.035em; white-space: nowrap; }
+        .stat small { display: block; margin-top: 7px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+        .chart-section {
+          padding: 14px 14px 7px;
+          border: 1px solid var(--divider);
+          border-radius: 16px;
+          background: color-mix(in srgb, var(--card-background-color, #111827) 82%, transparent 18%);
+        }
+        .chart-heading { display: flex; min-height: 24px; align-items: center; justify-content: space-between; gap: 12px; }
+        .legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 11px; }
+        .legend span { display: inline-flex; align-items: center; gap: 6px; }
+        .legend i { display: inline-block; }
+        .legend-bar { width: 9px; height: 9px; border-radius: 3px; background: var(--actual); }
+        .legend-line { width: 16px; height: 2px; border-radius: 2px; background: var(--forecast); box-shadow: 0 0 8px color-mix(in srgb, var(--forecast) 45%, transparent 55%); }
+        .loading { color: var(--muted); font-size: 10px; }
+        .chart-wrap { position: relative; height: var(--chart-height); margin-top: 3px; }
+        .chart { width: 100%; height: 100%; overflow: visible; }
+        .grid-line { stroke: var(--divider); stroke-width: 1; vector-effect: non-scaling-stroke; }
+        .axis-label { fill: var(--muted); font: 25px sans-serif; }
+        .y-label { font-size: 23px; }
+        .actual-bar { fill: var(--actual); opacity: 0.88; vector-effect: non-scaling-stroke; }
+        .forecast-line { fill: none; stroke: var(--forecast); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--forecast) 40%, transparent 60%)); }
+        .now-line { stroke: color-mix(in srgb, var(--text) 48%, transparent 52%); stroke-width: 1.3; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+        .now-label { fill: var(--text); font: 700 21px sans-serif; paint-order: stroke; stroke: var(--card-background-color, #111827); stroke-width: 4px; }
+        .chart-hit { fill: transparent; cursor: crosshair; pointer-events: all; }
+        .tooltip {
+          position: absolute;
+          z-index: 4;
+          min-width: 172px;
+          padding: 10px 11px;
+          border: 1px solid var(--divider);
+          border-radius: 10px;
+          color: var(--text);
+          background: color-mix(in srgb, var(--card-background-color, #111827) 94%, black 6%);
+          box-shadow: 0 12px 35px rgba(0, 0, 0, 0.28);
+          pointer-events: none;
+          font-size: 11px;
+          backdrop-filter: blur(10px);
+        }
+        .tooltip b { display: block; margin-bottom: 6px; }
+        .tooltip span { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); }
+        .tooltip i { width: 7px; height: 7px; border-radius: 50%; background: var(--actual); }
+        .tooltip .tip-forecast { background: var(--forecast); }
+        .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; pointer-events: none; }
+        .warning { margin: 2px 6px 7px; color: var(--warning-color, #f59e0b); font-size: 11px; }
+        .live-details {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 9px 20px;
+          padding: 14px 3px 0;
+          color: var(--text);
+          font-size: 11px;
+        }
+        .live-details span { display: inline-flex; gap: 7px; }
+        .live-details b { color: var(--muted); font-weight: 550; }
+        @media (max-width: 600px) {
+          .card-shell { padding: 16px; }
+          header { align-items: flex-start; }
+          .sun-mark { display: none; }
+          .day-button { padding: 7px 10px; }
+          .stats { gap: 7px; }
+          .stat { padding: 12px 10px 11px; }
+          .stat-label { font-size: 9px; }
+          .stat strong { font-size: 17px; }
+          .stat small { display: none; }
+          .chart-section { padding-inline: 8px; }
+          .live-details { gap: 8px 14px; }
+        }
+        @media (max-width: 390px) {
+          header { flex-direction: column; }
+          .day-switch { width: 100%; }
+          .day-button { flex: 1; }
+          .stats { grid-template-columns: 1fr; }
+          .stat small { display: block; }
+        }
+      </style>
+    `;
+  }
+}
+
+registerCard({
+  type: "opwek-forecast-card",
+  element: OpwekForecastCard,
+  name: "Opwek & Voorspelling Card",
+  description: "Huawei PV-opwek en Open-Meteo Solar Forecast in een moderne kaart.",
+  preview: true,
+});
+
+console.info(
+  `%c OPWEK FORECAST CARD v${OPWEK_FORECAST_CARD_VERSION} `,
+  "color:#111827;background:#f2bd4f;font-weight:700;padding:3px 7px;border-radius:4px;",
+);
