@@ -4,9 +4,7 @@ on:
   pull_request:
     branches:
       - main
-
   workflow_dispatch:
-
   release:
     types:
       - published
@@ -17,6 +15,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
