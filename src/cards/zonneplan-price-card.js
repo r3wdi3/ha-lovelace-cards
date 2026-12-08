@@ -88,6 +88,11 @@ class ZonneplanPriceCard extends HTMLElement {
     this.requestRender();
   }
 
+  roundPrice(value, decimals) {
+    const factor = 10 ** decimals;
+    return Math.round(value * factor) / factor;
+  }
+
   render() {
     if (!this._config || !this._hass) return;
     const c = this._config;
@@ -236,6 +241,7 @@ class ZonneplanPriceCard extends HTMLElement {
     const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
     const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * 0.80);
     const baseline = y(Math.max(0, yMin));
+    const target = selectedQuarter ? this.roundPrice(selectedQuarter.price, c.decimals) : null;
 
     const grid = Array.from({ length: 5 }, (_, index) => {
       const value = yMin + ((4 - index) / 4) * ySpan;
@@ -252,9 +258,11 @@ class ZonneplanPriceCard extends HTMLElement {
       const hh = Math.max(1, Math.abs(y(point.price) - baseline));
       const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
       const key = this.quarterKey(point);
-      const isSelected = selectedQuarter && key === this.quarterKey(selectedQuarter);
-      const isCheaper = selectedQuarter && point.price < selectedQuarter.price;
-      const classes = ["price-bar", isSelected ? "selected" : "", isCheaper ? "cheaper" : ""].filter(Boolean).join(" ");
+      const pointPrice = this.roundPrice(point.price, c.decimals);
+      const isSelected = Boolean(selectedQuarter && key === this.quarterKey(selectedQuarter));
+      const isEligible = Boolean(selectedQuarter && !isSelected && pointPrice <= target);
+      const isDimmed = Boolean(selectedQuarter && !isSelected && pointPrice > target);
+      const classes = ["price-bar", isSelected ? "selected" : "", isEligible ? "eligible" : "", isDimmed ? "dimmed" : ""].filter(Boolean).join(" ");
       return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
     }).join("");
 
@@ -333,16 +341,54 @@ class ZonneplanPriceCard extends HTMLElement {
     return `${minutes} MINUTEN`;
   }
 
+  matchingWindows(points, selectedQuarter, c, locale) {
+    const target = this.roundPrice(selectedQuarter.price, c.decimals);
+    const selectedKey = this.quarterKey(selectedQuarter);
+    const matching = points.filter((p) => this.roundPrice(p.price, c.decimals) <= target);
+    if (!matching.length) return { cheaperCount: 0, equalCount: 0, rangesText: "" };
+
+    const equalCount = matching.filter((p) => this.roundPrice(p.price, c.decimals) === target && this.quarterKey(p) !== selectedKey).length;
+    const cheaperCount = matching.filter((p) => this.roundPrice(p.price, c.decimals) < target).length;
+
+    const sorted = [...matching].sort((a, b) => a.start - b.start);
+    const blocks = [];
+    for (const pt of sorted) {
+      const prev = blocks.at(-1);
+      if (prev && prev.end.getTime() === pt.start.getTime()) {
+        prev.end = pt.end;
+      } else {
+        blocks.push({ start: pt.start, end: pt.end });
+      }
+    }
+
+    const rangesText = blocks
+      .slice(0, 6)
+      .map((b) => `${formatTime(b.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(b.end, locale, c.timeZone)}`)
+      .join(", ") + (blocks.length > 6 ? ` (+${blocks.length - 6})` : "");
+
+    return { cheaperCount, equalCount, rangesText };
+  }
+
   selectedQuarterPanel(point, points, c, locale) {
-    const cheaper = points.filter((candidate) => candidate.price < point.price).length;
+    const info = this.matchingWindows(points, point, c, locale);
     const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
     const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
+
+    let summary = "Geen goedkopere of even dure kwartieren";
+    if (info.cheaperCount > 0 || info.equalCount > 0) {
+      const parts = [];
+      if (info.cheaperCount > 0) parts.push(`${info.cheaperCount} goedkoper`);
+      if (info.equalCount > 0) parts.push(`${info.equalCount} even duur`);
+      summary = `${parts.join(" · ")} (≤ ${fmt(point.price)})`;
+    }
+
     return `
       <div class="quarter-detail" aria-live="polite">
         <div>
           <span>GESELECTEERD KWARTIER</span>
           <strong>${escapeHtml(period)}</strong>
-          <small>${cheaper === 0 ? "Dit is het goedkoopste kwartier" : `${cheaper} kwartier${cheaper === 1 ? "" : "en"} zijn goedkoper`}</small>
+          <small>${escapeHtml(summary)}</small>
+          ${info.rangesText ? `<small class="quarter-windows">Momenten ≤ prijs: ${escapeHtml(info.rangesText)}</small>` : ""}
         </div>
         <div class="quarter-prices">
           <b>${escapeHtml(fmt(point.price))}</b>
@@ -374,12 +420,14 @@ class ZonneplanPriceCard extends HTMLElement {
       .chart-wrap svg { display: block; width: 100%; height: auto; }
       .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
       .price-bar:hover, .price-bar:focus-visible { opacity: 1; filter: brightness(1.18); }
-      .price-bar.cheaper { opacity: 1; filter: saturate(1.25) brightness(1.08); }
+      .price-bar.eligible { opacity: 1; filter: saturate(1.15) brightness(1.06); }
+      .price-bar.dimmed { opacity: .22; filter: grayscale(.85) saturate(.35); }
       .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 1.5; paint-order: stroke; filter: brightness(1.22); }
       .quarter-detail { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; margin-top: 14px; padding: 14px 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 58%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 10%, var(--zp-panel)); }
       .quarter-detail span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
       .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
       .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
+      .quarter-windows { margin-top: 6px; color: var(--primary-text-color, #e5e7eb); opacity: .9; }
       .quarter-prices { text-align: right; white-space: nowrap; }
       .quarter-prices b { font-size: 17px; }
       .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
