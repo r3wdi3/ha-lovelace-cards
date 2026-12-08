@@ -1,43 +1,150 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-const version = (process.env.RELEASE_VERSION || pkg.version || "").trim().replace(/^v/, "") || pkg.version;
+const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
-const modules = [
-  "src/index.js",
-  "src/components/card-registry.js",
-  "src/constants/zonneplan.js",
-  "src/styles/zonneplan-base-style.js",
-  "src/utils/opwek.js",
-  "src/utils/zonneplan.js",
-  "src/cards/opwek-forecast-card.js",
-  "src/cards/zonneplan-price-card.js",
-  "src/cards/zonneplan-sustainability-card.js",
-  "src/cards/victron-efficiency-card.js"
-];
+function walkSrc(dir) {
+  const entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const rel = path.posix.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...walkSrc(rel));
+    else if (entry.name.endsWith(".js")) files.push(rel);
+  }
+  return files;
+}
 
-function injectVersion(source, targetVersion) {
-  return source.replace(
-    /(\b[A-Z0-9_]+_CARD_VERSION\s*=\s*)(["'])[^"']*\2/g,
-    `$1${JSON.stringify(targetVersion)}`
+const buildScript = read("scripts/build.mjs");
+for (const srcFile of walkSrc("src")) {
+  assert.ok(
+    buildScript.includes(`"${srcFile}"`),
+    `Source file ${srcFile} is missing from scripts/build.mjs modules list`
+  );
+  assert.equal(
+    read(srcFile).includes("- {"),
+    false,
+    `Malformed CSS selector '- {' found in ${srcFile}`
   );
 }
 
-const factories = modules.map((id) => {
-  const rawSource = fs.readFileSync(path.join(root, id), "utf8").trimEnd();
-  const source = injectVersion(rawSource, version);
-  // Source modules intentionally use the small __require/__exports runtime.
-  new Function("__require", source);
-  return `  ${JSON.stringify(id)}: (__require) => {\n${source}\n  }`;
+const bundle = read("dist/ha-lovelace-cards.js");
+new vm.Script(bundle, { filename: "dist/ha-lovelace-cards.js" });
+
+const escapedVersion = pkg.version.replaceAll(".", "\\.");
+assert.match(bundle, new RegExp(`Home Assistant Energy Cards v${escapedVersion}`));
+assert.match(
+  bundle,
+  new RegExp(`"src/version\\.js": \\(\\) => \\(\\{ VERSION: "${escapedVersion}" \\}\\)`),
+  `Virtual module src/version.js in bundle must expose VERSION "${pkg.version}"`
+);
+assert.equal(bundle.includes('"1.1.0"'), false, "Stale v1.1.0 card version found");
+assert.equal(bundle.includes("Home Assistant Energy Cards v1.2.0"), false, "Stale bundle version found");
+
+const registered = new Map();
+class HTMLElementStub {
+  attachShadow() {
+    this.shadowRoot = { innerHTML: "", querySelectorAll: () => [], querySelector: () => null };
+    return this.shadowRoot;
+  }
+}
+const context = {
+  console: { info() {}, warn() {}, error() {} },
+  HTMLElement: HTMLElementStub,
+  customElements: { get: (name) => registered.get(name), define: (name, element) => registered.set(name, element) },
+  window: { customCards: [], addEventListener() {}, removeEventListener() {}, setInterval, clearInterval },
+  navigator: { language: "nl-NL" },
+  requestAnimationFrame: (callback) => callback(),
+  CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
+  URLSearchParams,
+  Intl,
+  Date,
+  Math,
+  Map,
+  Set,
+  Promise
+};
+context.globalThis = context;
+vm.createContext(context);
+vm.runInContext(bundle, context);
+for (const type of ["opwek-forecast-card", "zonneplan-price-card", "zonneplan-sustainability-card", "victron-efficiency-card"]) {
+  assert.ok(registered.has(type), `${type} was not registered`);
+}
+assert.equal(context.window.customCards.length, 4, "Exactly four cards must be exposed in the picker");
+
+const priceSource = read("src/cards/zonneplan-price-card.js");
+for (const required of ["data-quarter-key", "selectedQuarterPanel", "cheapestWindow", "quarter-clear", "cheapBlockQuarters"]) {
+  assert.ok(priceSource.includes(required), `Missing quarter-selection feature: ${required}`);
+}
+globalThis.HTMLElement = HTMLElementStub;
+const priceFactory = new Function("__require", priceSource);
+const priceExports = priceFactory((id) => {
+  if (id === "src/version.js") return { VERSION: pkg.version };
+  if (id.endsWith("card-registry.js")) return { registerCard() {} };
+  if (id.endsWith("zonneplan.js") && id.includes("constants")) return { DAY_EVENT: "test", SYMBOLS: { euro: "€", bullet: "·", dash: "–", down: "↓", lightning: "⚡" } };
+  if (id.endsWith("zonneplan-base-style.js")) return { BASE_STYLE: "" };
+  if (id.endsWith("utils/zonneplan.js")) return { currentPoint() {}, dayKey() {}, escapeHtml: String, formatDay() {}, formatTime() {}, localeFor() {}, minuteOfDay() {}, niceMaximum() {}, normalizePriceConfig: (value) => value, priceCategory() {}, pricePoints: () => [], tomorrowKey() {} };
+  throw new Error(`Unexpected dependency ${id}`);
 });
+const priceCard = new priceExports.ZonneplanPriceCard();
+const quarter = 15 * 60000;
+const pricePoints = [0.3, 0.1, 0.2, 0.4].map((price, index) => ({ start: new Date(index * quarter), end: new Date((index + 1) * quarter), price }));
+assert.ok(Math.abs(priceCard.cheapestWindow(pricePoints, 2).average - 0.15) < 1e-9, "Cheapest contiguous window must be calculated");
 
-const bundle = `/* Home Assistant Energy Cards v${version} | generated file: edit src/, not dist/ */\n(() => {\n  "use strict";\n  const __modules = {\n${factories.join(",\n")}\n  };\n  const __cache = new Map();\n  const __require = (id) => {\n    if (__cache.has(id)) return __cache.get(id);\n    const factory = __modules[id];\n    if (!factory) throw new Error(\`Unknown bundled module: \${id}\`);\n    const exports = factory(__require);\n    __cache.set(id, exports);\n    return exports;\n  };\n  __require("src/index.js");\n})();\n`;
+if (typeof priceCard.roundPrice === "function" && typeof priceCard.matchingWindows === "function") {
+  const floatPoints = [
+    { start: new Date(0), end: new Date(quarter), price: 0.32000000000000006 },
+    { start: new Date(quarter), end: new Date(2 * quarter), price: 0.25 },
+    { start: new Date(2 * quarter), end: new Date(3 * quarter), price: 0.32 },
+    { start: new Date(3 * quarter), end: new Date(4 * quarter), price: 0.40 }
+  ];
+  const win = priceCard.matchingWindows(floatPoints, floatPoints[0], { decimals: 3, timeZone: "UTC" }, "nl-NL");
+  assert.equal(win.cheaperCount, 1);
+  assert.equal(win.equalCount, 1);
+  assert.ok(win.rangesText.length > 0);
+}
 
-const output = path.join(root, "dist", "ha-lovelace-cards.js");
-fs.mkdirSync(path.dirname(output), { recursive: true });
-fs.writeFileSync(output, bundle);
-console.log(`Built ${path.relative(root, output)} (${Buffer.byteLength(bundle)} bytes, v${version})`);
+const victronSource = read("src/cards/victron-efficiency-card.js");
+const victronFactory = new Function("__require", victronSource);
+const victronExports = victronFactory((id) => {
+  if (id === "src/components/card-registry.js") return { registerCard() {} };
+  if (id === "src/version.js") return { VERSION: pkg.version };
+  throw new Error(`Unexpected dependency ${id}`);
+});
+assert.equal(victronExports.VICTRON_EFFICIENCY_CARD_VERSION, pkg.version);
+const samples = [{ time: 0, value: 0 }, { time: 150000, value: 100 }];
+assert.equal(victronExports.timeWeightedAverage(samples, 0, 300000), 50);
+const standby = victronExports.aggregateHistory([{ time: 0, value: 91 }], [{ time: 0, value: 10 }], 0, 300000, 5, 50);
+assert.equal(standby[0].efficiency, 0, "Efficiency must be zero below the power threshold");
+const exactThreshold = victronExports.aggregateHistory([{ time: 0, value: 88 }], [{ time: 0, value: 50 }], 0, 300000, 5, 50);
+assert.equal(exactThreshold[0].active, true);
+assert.equal(exactThreshold[0].efficiency, 88);
+const active = victronExports.aggregateHistory([{ time: 0, value: 91 }], [{ time: 0, value: 500 }], 0, 300000, 5, 50);
+assert.equal(active[0].efficiency, 91, "Active efficiency must be retained");
+
+const hacs = JSON.parse(read("hacs.json"));
+assert.equal(typeof hacs.name, "string");
+assert.ok(hacs.name.length > 0, "hacs.json must define a non-empty name");
+
+const releaseRef = process.env.RELEASE_TAG || process.env.GITHUB_REF_NAME;
+if (releaseRef && (process.env.GITHUB_EVENT_NAME === "release" || process.env.RELEASE_TAG)) {
+  const normalizedTag = releaseRef.trim().replace(/^v/, "");
+  assert.equal(
+    normalizedTag,
+    pkg.version,
+    `Release tag (${normalizedTag}) does not match package.json version (${pkg.version})`
+  );
+}
+
+const workflow = read(".github/workflows/release.yml");
+assert.match(workflow, /actions\/checkout@v5/);
+assert.match(workflow, /actions\/setup-node@v5/);
+assert.match(workflow, /node-version: 24/);
+assert.match(workflow, /gh release upload/);
+
+console.log(`Verified v${pkg.version}: syntax, src/version.js, 4 registrations, quarter interaction, Victron aggregation, and release workflow.`);

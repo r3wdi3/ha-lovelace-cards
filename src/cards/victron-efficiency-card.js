@@ -1,7 +1,6 @@
 const __exports = {};
 const { registerCard } = __require("src/components/card-registry.js");
-
-const VICTRON_EFFICIENCY_CARD_VERSION = "1.4.2";
+const { VERSION: VICTRON_EFFICIENCY_CARD_VERSION } = __require("src/version.js");
 
 function finite(value) {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;

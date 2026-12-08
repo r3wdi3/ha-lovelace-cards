@@ -1,7 +1,8 @@
-/* Home Assistant Energy Cards v1.4.2 | generated file: edit src/, not dist/ */
+/* Home Assistant Energy Cards v1.4.3 | generated file: edit src/, not dist/ */
 (() => {
   "use strict";
   const __modules = {
+  "src/version.js": () => ({ VERSION: "1.4.3" }),
   "src/index.js": (__require) => {
  const __exports = {};
  /**
@@ -40,7 +41,7 @@
   },
   "src/constants/zonneplan.js": (__require) => {
  const __exports = {};
- const ZONNEPLAN_CARD_VERSION = "1.4.2";
+ const ZONNEPLAN_CARD_VERSION = "1.3.1";
  const DEFAULT_TIME_ZONE = "Europe/Amsterdam";
  const DAY_EVENT = "zonneplan-energy-card-day-change";
  
@@ -497,7 +498,7 @@
  pathFromPoints,
  nearestPoint,
  } = __require("src/utils/opwek.js");
- const OPWEK_FORECAST_CARD_VERSION = "1.4.2";
+ const OPWEK_FORECAST_CARD_VERSION = "1.3.1";
  
  class OpwekForecastCard extends HTMLElement {
  constructor() {
@@ -1945,8 +1946,7 @@ return __exports;
   "src/cards/victron-efficiency-card.js": (__require) => {
 const __exports = {};
 const { registerCard } = __require("src/components/card-registry.js");
-
-const VICTRON_EFFICIENCY_CARD_VERSION = "1.4.2";
+const { VERSION: VICTRON_EFFICIENCY_CARD_VERSION } = __require("src/version.js");
 
 function finite(value) {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
