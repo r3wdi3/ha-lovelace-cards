@@ -1,5 +1,5 @@
 {
-  "name": "HA Lovelace Cards",
-  "render_readme": true,
-  "filename": "ha-lovelace-cards.js"
+  "name": "Home Assistant Energy Cards",
+  "filename": "ha-lovelace-cards.js",
+  "render_readme": true
 }
