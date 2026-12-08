@@ -1,405 +1,416 @@
- const __exports = {};
- const { registerCard } = __require("src/components/card-registry.js");
- const { DAY_EVENT, SYMBOLS } = __require("src/constants/zonneplan.js");
- const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
- const {
- currentPoint,
- dayKey,
- escapeHtml,
- formatDay,
- formatTime,
- localeFor,
- minuteOfDay,
- niceMaximum,
- normalizePriceConfig,
- priceCategory,
- pricePoints,
- tomorrowKey,
- } = __require("src/utils/zonneplan.js");
- class ZonneplanPriceCard extends HTMLElement {
- constructor() {
- super();
- this.attachShadow({ mode: "open" });
- this._hass = null;
- this._config = null;
- this._selectedDay = "today";
- this._selectedQuarterKey = null;
- this._showBare = false;
- this._renderQueued = false;
- this._syncHandler = (event) => {
- if (!this._config || event.detail?.syncId !== this._config.syncId) return;
- if (event.detail.day === "today" || event.detail.day === "tomorrow") {
- this._selectedDay = event.detail.day;
- this._selectedQuarterKey = null;
- this.requestRender();
- }
- };
- }
- 
- setConfig(config) {
- if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
- this._config = normalizePriceConfig(config);
- this._showBare = this._config.barePriceDefault;
- this._selectedQuarterKey = null;
- this.requestRender();
- }
- 
- set hass(value) {
- this._hass = value;
- this.requestRender();
- }
- 
- getCardSize() { return 7; }
- 
- connectedCallback() {
- window.addEventListener(DAY_EVENT, this._syncHandler);
- this.requestRender();
- }
- 
- disconnectedCallback() {
- window.removeEventListener(DAY_EVENT, this._syncHandler);
- }
- 
- requestRender() {
- if (this._renderQueued) return;
- this._renderQueued = true;
- requestAnimationFrame(() => {
- this._renderQueued = false;
- this.render();
- });
- }
- 
- selectDay(day, tomorrowAvailable) {
- if (day === "tomorrow" && !tomorrowAvailable) return;
- this._selectedDay = day;
- this._selectedQuarterKey = null;
- window.dispatchEvent(new CustomEvent(DAY_EVENT, {
- detail: { syncId: this._config.syncId, day }
- }));
- this.requestRender();
- }
- 
- render() {
- if (!this._config || !this._hass) return;
- const c = this._config;
- const entity = this._hass.states?.[c.entity];
- const all = pricePoints(entity, c);
- const now = new Date();
- const today = dayKey(now, c.timeZone);
- const tomorrow = tomorrowKey(now, c.timeZone);
- const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
- const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
- const tomorrowAvailable = tomorrowPoints.length > 0;
- 
- if (this._selectedDay === "tomorrow" && !tomorrowAvailable) {
- this._selectedDay = "today";
- }
- 
- const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
- const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
- const selectedQuarter = points.find((point) => this.quarterKey(point) === this._selectedQuarterKey) || null;
- const locale = localeFor(this._hass, c.locale);
- const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
- const current = currentPoint(all, now);
- const stateNumber = Number(entity?.state);
- const currentValue = Number.isFinite(stateNumber) ? stateNumber : current?.price;
- const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
- const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
- const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
- const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
- const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
- const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
- const dayTitle = formatDay(dayDate, locale, c.timeZone);
- const cheapestWindow = this.cheapestWindow(points, c.cheapBlockQuarters);
- 
- this.shadowRoot.innerHTML = `
- <style>${BASE_STYLE}${this.priceStyle()}</style>
- <ha-card>
- <div class="shell">
- <div class="header">
- <div class="identity">
- <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
- <div class="titles">
- <div class="title">${escapeHtml(c.title)}</div>
- <div class="subtitle">${escapeHtml(c.subtitle)}</div>
- </div>
- </div>
- ${this.daySelector(tomorrowAvailable)}
- </div>
- 
- <div class="stats">
- ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
- ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
- ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
- </div>
- 
- <div class="chart-top">
- <div>
- <div class="chart-heading">${escapeHtml(dayTitle)}</div>
- ${c.showLegend ? this.legend(c) : ""}
- </div>
- ${c.showBarePrice ? this.bareToggle() : ""}
- </div>
- 
- ${points.length ? this.priceChart(points, selectedKey, now, c, selectedQuarter) : this.emptyState(this._selectedDay)}
+const __exports = {};
+const { registerCard } = __require("src/components/card-registry.js");
+const { DAY_EVENT, SYMBOLS } = __require("src/constants/zonneplan.js");
+const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
+const {
+  currentPoint,
+  dayKey,
+  escapeHtml,
+  formatDay,
+  formatTime,
+  localeFor,
+  minuteOfDay,
+  niceMaximum,
+  normalizePriceConfig,
+  priceCategory,
+  pricePoints,
+  tomorrowKey,
+} = __require("src/utils/zonneplan.js");
 
- ${selectedQuarter ? this.selectedQuarterPanel(selectedQuarter, points, c, locale) : ""}
- 
- ${minimum ? `
- <div class="cheapest">
- <div class="cheapest-icon" aria-hidden="true">${SYMBOLS.down}</div>
- <div class="cheapest-copy">
- <span>${cheapestWindow ? `GOEDKOOPSTE ${escapeHtml(this.windowLabel(cheapestWindow.length, c.intervalMinutes))}` : "GOEDKOOPSTE KWARTIER"}</span>
- <strong>${escapeHtml(cheapestWindow ? `${formatTime(cheapestWindow.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(cheapestWindow.end, locale, c.timeZone)}` : range(minimum))}</strong>
- </div>
- <div class="cheapest-price">${escapeHtml(fmt(cheapestWindow?.average ?? minimum.price))}</div>
- </div>` : ""}
- </div>
- </ha-card>
- `;
- 
- this.bindPriceEvents(tomorrowAvailable);
- }
- 
- categoryLabel(category) {
- return ({ cheap: "Goedkoop", normal: "Normaal", high: "Hoog", expensive: "Duur" })[category] || category;
- }
- 
- daySelector(tomorrowAvailable) {
- const disabled = !tomorrowAvailable;
- const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
- return `
- <div class="day-selector" role="group" aria-label="Selecteer dag">
- <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
- <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
- data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
- title="${escapeHtml(explanation)}">Morgen</button>
- </div>`;
- }
- 
- statCard(label, value, detail, extraClass) {
- return `
- <div class="stat ${extraClass}">
- <span>${escapeHtml(label)}</span>
- <strong>${escapeHtml(value)}</strong>
- <small>${escapeHtml(detail)}</small>
- </div>`;
- }
- 
- legend(c) {
- const entries = [
- [c.colors.cheap, "Goedkoop"],
- [c.colors.normal, "Normaal"],
- [c.colors.high, "Hoog"],
- [c.colors.expensive, "Duur"]
- ];
- return `<div class="legend">${entries.map(([color, label]) => `
- <span><i style="background:${escapeHtml(color)}"></i>${label}</span>`).join("")}</div>`;
- }
- 
- bareToggle() {
- return `
- <label class="bare-toggle">
- <span>Kale prijs</span>
- <input type="checkbox" ${this._showBare ? "checked" : ""} aria-label="Toon kale prijs">
- <i aria-hidden="true"></i>
- </label>`;
- }
- 
- emptyState(day) {
- const isTomorrow = day === "tomorrow";
- return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
- }
- 
- priceChart(points, selectedKey, now, c, selectedQuarter) {
- const width = 720;
- const height = c.chartHeight;
- const pad = { left: 48, right: 8, top: 18, bottom: 32 };
- const plotW = width - pad.left - pad.right;
- const plotH = height - pad.top - pad.bottom;
- const values = points.flatMap((p) => [p.price, this._showBare && Number.isFinite(p.bare) ? p.bare : p.price]);
- const rawMin = Math.min(0, ...values);
- const rawMax = Math.max(...values, 0.01);
- const yMax = niceMaximum(rawMax * 1.04);
- const yMin = rawMin < 0 ? -niceMaximum(Math.abs(rawMin) * 1.08) : 0;
- const ySpan = yMax - yMin || 1;
- const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
- const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
- const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * .80);
- const baseline = y(Math.max(0, yMin));
- 
- const grid = Array.from({ length: 5 }, (_, index) => {
- const value = yMin + ((4 - index) / 4) * ySpan;
- const yy = pad.top + (index / 4) * plotH;
- return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" />
- <text class="axis-label" x="${pad.left - 10}" y="${yy + 4}" text-anchor="end">${value.toFixed(2)}</text>`;
- }).join("");
- 
- const bars = points.map((point) => {
- const category = priceCategory(point.price, c.limits);
- const color = c.colors[category];
- const xx = x(point.start) + 1;
- const yy = point.price >= 0 ? y(point.price) : baseline;
- const hh = Math.max(1, Math.abs(y(point.price) - baseline));
- const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
- const key = this.quarterKey(point);
- const isSelected = selectedQuarter && key === this.quarterKey(selectedQuarter);
- const isCheaper = selectedQuarter && point.price < selectedQuarter.price;
- const classes = ["price-bar", isSelected ? "selected" : "", isCheaper ? "cheaper" : ""].filter(Boolean).join(" ");
- return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
- }).join("");
- 
- const barePoints = points.filter((p) => Number.isFinite(p.bare));
- const barePath = this._showBare && barePoints.length > 1
- ? `<path class="bare-line" stroke="${escapeHtml(c.colors.bare)}" d="${barePoints.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.bare).toFixed(2)}`).join(" ")}" />`
- : "";
- 
- const nowIsSelected = dayKey(now, c.timeZone) === selectedKey;
- const nowX = x(now);
- const nowLine = nowIsSelected
- ? `<line class="now-line" x1="${nowX}" y1="${pad.top}" x2="${nowX}" y2="${pad.top + plotH}" /><text class="now-label" x="${nowX + 5}" y="${pad.top + 10}">NU</text>`
- : "";
- 
- const xTicks = [0, 6, 12, 18, 24].map((hour, index) => {
- const xx = pad.left + (hour / 24) * plotW;
- const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
- return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
- }).join("");
- 
- return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
- }
- 
- bindPriceEvents(tomorrowAvailable) {
- this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
- button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
- });
- const toggle = this.shadowRoot.querySelector(".bare-toggle input");
- toggle?.addEventListener("change", () => {
- this._showBare = toggle.checked;
- this.requestRender();
- });
- this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
- this._selectedQuarterKey = null;
- this.requestRender();
- });
- this.shadowRoot.querySelectorAll("[data-quarter-key]").forEach((bar) => {
- const select = () => {
- this._selectedQuarterKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
- this.requestRender();
- };
- bar.addEventListener("click", select);
- bar.addEventListener("keydown", (event) => {
- if (event.key === "Enter" || event.key === " ") {
- event.preventDefault();
- select();
- }
- });
- });
- }
+function finiteNumberOrNull(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
- quarterKey(point) {
- return point?.start instanceof Date ? point.start.toISOString() : "";
- }
+class ZonneplanPriceCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._selectedDay = "today";
+    this._selectedQuarterKey = null;
+    this._showBare = false;
+    this._renderQueued = false;
+    this._syncHandler = (event) => {
+      if (!this._config || event.detail?.syncId !== this._config.syncId) return;
+      if (event.detail.day === "today" || event.detail.day === "tomorrow") {
+        this._selectedDay = event.detail.day;
+        this._selectedQuarterKey = null;
+        this.requestRender();
+      }
+    };
+  }
 
- cheapestWindow(points, requestedSize) {
- const size = Math.max(1, Math.min(points.length, Math.trunc(Number(requestedSize) || 4)));
- if (!points.length || points.length < size) return null;
- let best = null;
- for (let index = 0; index <= points.length - size; index += 1) {
- const windowPoints = points.slice(index, index + size);
- const contiguous = windowPoints.every((point, offset) => offset === 0 ||
- point.start.getTime() === windowPoints[offset - 1].end.getTime());
- if (!contiguous) continue;
- const average = windowPoints.reduce((sum, point) => sum + point.price, 0) / size;
- if (!best || average < best.average) {
- best = { start: windowPoints[0].start, end: windowPoints.at(-1).end, average, length: size };
- }
- }
- return best;
- }
+  setConfig(config) {
+    if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
+    this._config = normalizePriceConfig(config);
+    this._showBare = this._config.barePriceDefault;
+    this._selectedQuarterKey = null;
+    this.requestRender();
+  }
 
- windowLabel(quarters, intervalMinutes) {
- const minutes = quarters * intervalMinutes;
- if (minutes % 60 === 0) return `${minutes / 60} UUR`;
- return `${minutes} MINUTEN`;
- }
+  set hass(value) {
+    this._hass = value;
+    this.requestRender();
+  }
 
- selectedQuarterPanel(point, points, c, locale) {
- const cheaper = points.filter((candidate) => candidate.price < point.price).length;
- const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
- const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
- return `
- <div class="quarter-detail" aria-live="polite">
- <div>
- <span>GESELECTEERD KWARTIER</span>
- <strong>${escapeHtml(period)}</strong>
- <small>${cheaper === 0 ? "Dit is het goedkoopste kwartier" : `${cheaper} kwartier${cheaper === 1 ? "" : "en"} zijn goedkoper`}</small>
- </div>
- <div class="quarter-prices">
- <b>${escapeHtml(fmt(point.price))}</b>
- ${Number.isFinite(point.bare) ? `<small>Kaal: ${escapeHtml(fmt(point.bare))}</small>` : ""}
- </div>
- <button class="quarter-clear" type="button" aria-label="Wis geselecteerd kwartier">&times;</button>
- </div>`;
- }
- 
- priceStyle() {
- return `
- .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
- .stat { min-width: 0; min-height: 113px; padding: 16px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
- .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
- .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; }
- .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(18px, 3.5vw, 24px); line-height: 1; letter-spacing: -.03em; white-space: nowrap; }
- .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
- .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
- .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
- .legend span { display: inline-flex; align-items: center; gap: 6px; }
- .legend i { width: 9px; height: 9px; border-radius: 3px; }
- .bare-toggle { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 2px; color: var(--zp-muted); font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
- .bare-toggle input { position: absolute; opacity: 0; pointer-events: none; }
- .bare-toggle i { position: relative; width: 34px; height: 20px; border: 1px solid var(--zp-border); border-radius: 999px; background: rgba(148, 163, 184, .24); transition: .18s ease; }
- .bare-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: .18s ease; }
- .bare-toggle input:checked + i { background: color-mix(in srgb, var(--primary-color, #38bdf8) 40%, transparent); }
- .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
- .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
- .price-bar:hover, .price-bar:focus { opacity: 1; filter: brightness(1.18); }
- .price-bar.cheaper { opacity: 1; filter: saturate(1.25) brightness(1.08); }
- .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 3; paint-order: stroke; filter: brightness(1.22); }
- .quarter-detail { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; margin-top: 14px; padding: 14px 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 58%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 10%, var(--zp-panel)); }
- .quarter-detail span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
- .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
- .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
- .quarter-prices { text-align: right; white-space: nowrap; }
- .quarter-prices b { font-size: 17px; }
- .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
- .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
- .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
- .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
- .cheapest-copy { min-width: 0; }
- .cheapest-copy span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
- .cheapest-copy strong { display: block; margin-top: 4px; font-size: 13px; }
- .cheapest-price { font-size: 16px; font-weight: 800; white-space: nowrap; }
- @media (max-width: 520px) {
- .stats { gap: 7px; }
- .stat { min-height: 104px; padding: 13px 11px; }
- .stat strong { font-size: 18px; }
- .stat small { font-size: 10px; }
- .chart-top { align-items: flex-start; }
- .cheapest { grid-template-columns: auto 1fr; }
- .cheapest-price { grid-column: 2; }
- .quarter-detail { grid-template-columns: 1fr auto; }
- .quarter-clear { position: absolute; top: 8px; right: 8px; }
- .quarter-prices { padding-right: 32px; }
- }
- `;
- }
- }
- 
- registerCard({
- type: "zonneplan-price-card",
- element: ZonneplanPriceCard,
- name: "Zonneplan Stroomprijzen",
- description: "Kwartierprijzen van Zonneplan met Vandaag/Morgen-selectie.",
- });
- Object.assign(__exports, { ZonneplanPriceCard });
- return __exports;
+  getCardSize() { return 7; }
+
+  connectedCallback() {
+    window.addEventListener(DAY_EVENT, this._syncHandler);
+    this.requestRender();
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener(DAY_EVENT, this._syncHandler);
+  }
+
+  requestRender() {
+    if (this._renderQueued) return;
+    this._renderQueued = true;
+    requestAnimationFrame(() => {
+      this._renderQueued = false;
+      this.render();
+    });
+  }
+
+  selectDay(day, tomorrowAvailable) {
+    if (day === "tomorrow" && !tomorrowAvailable) return;
+    this._selectedDay = day;
+    this._selectedQuarterKey = null;
+    window.dispatchEvent(new CustomEvent(DAY_EVENT, {
+      detail: { syncId: this._config.syncId, day }
+    }));
+    this.requestRender();
+  }
+
+  render() {
+    if (!this._config || !this._hass) return;
+    const c = this._config;
+    const entity = this._hass.states?.[c.entity];
+    const all = pricePoints(entity, c);
+    const now = new Date();
+    const today = dayKey(now, c.timeZone);
+    const tomorrow = tomorrowKey(now, c.timeZone);
+    const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
+    const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
+    const tomorrowAvailable = tomorrowPoints.length > 0;
+
+    if (this._selectedDay === "tomorrow" && !tomorrowAvailable) {
+      this._selectedDay = "today";
+    }
+
+    const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
+    const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
+    const selectedQuarter = points.find((point) => this.quarterKey(point) === this._selectedQuarterKey) || null;
+    const locale = localeFor(this._hass, c.locale);
+    const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
+    const current = currentPoint(all, now);
+    const stateNumber = finiteNumberOrNull(entity?.state);
+    const currentValue = stateNumber != null ? stateNumber : current?.price;
+    const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
+    const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
+    const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
+    const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+    const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
+    const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
+    const dayTitle = formatDay(dayDate, locale, c.timeZone);
+    const cheapestWindow = this.cheapestWindow(points, c.cheapBlockQuarters);
+
+    this.shadowRoot.innerHTML = `
+      <style>${BASE_STYLE}${this.priceStyle()}</style>
+      <ha-card>
+        <div class="shell">
+          <div class="header">
+            <div class="identity">
+              <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
+              <div class="titles">
+                <div class="title">${escapeHtml(c.title)}</div>
+                <div class="subtitle">${escapeHtml(c.subtitle)}</div>
+              </div>
+            </div>
+            ${this.daySelector(tomorrowAvailable)}
+          </div>
+
+          <div class="stats">
+            ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
+            ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
+            ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
+          </div>
+
+          <div class="chart-top">
+            <div>
+              <div class="chart-heading">${escapeHtml(dayTitle)}</div>
+              ${c.showLegend ? this.legend(c) : ""}
+            </div>
+            ${c.showBarePrice ? this.bareToggle() : ""}
+          </div>
+
+          ${points.length ? this.priceChart(points, selectedKey, now, c, selectedQuarter) : this.emptyState(this._selectedDay)}
+
+          ${selectedQuarter ? this.selectedQuarterPanel(selectedQuarter, points, c, locale) : ""}
+
+          ${minimum ? `
+            <div class="cheapest">
+              <div class="cheapest-icon" aria-hidden="true">${SYMBOLS.down}</div>
+              <div class="cheapest-copy">
+                <span>${cheapestWindow ? `GOEDKOOPSTE ${escapeHtml(this.windowLabel(cheapestWindow.length, c.intervalMinutes))}` : "GOEDKOOPSTE KWARTIER"}</span>
+                <strong>${escapeHtml(cheapestWindow ? `${formatTime(cheapestWindow.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(cheapestWindow.end, locale, c.timeZone)}` : range(minimum))}</strong>
+              </div>
+              <div class="cheapest-price">${escapeHtml(fmt(cheapestWindow?.average ?? minimum.price))}</div>
+            </div>` : ""}
+        </div>
+      </ha-card>
+    `;
+
+    this.bindPriceEvents(tomorrowAvailable);
+  }
+
+  categoryLabel(category) {
+    return ({ cheap: "Goedkoop", normal: "Normaal", high: "Hoog", expensive: "Duur" })[category] || category;
+  }
+
+  daySelector(tomorrowAvailable) {
+    const disabled = !tomorrowAvailable;
+    const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
+    return `
+      <div class="day-selector" role="group" aria-label="Selecteer dag">
+        <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
+        <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
+          data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
+          title="${escapeHtml(explanation)}">Morgen</button>
+      </div>`;
+  }
+
+  statCard(label, value, detail, extraClass) {
+    return `
+      <div class="stat ${extraClass}">
+        <span>${escapeHtml(label)}</span>
+        <strong title="${escapeHtml(value)}">${escapeHtml(value)}</strong>
+        <small title="${escapeHtml(detail)}">${escapeHtml(detail)}</small>
+      </div>`;
+  }
+
+  legend(c) {
+    const entries = [
+      [c.colors.cheap, "Goedkoop"],
+      [c.colors.normal, "Normaal"],
+      [c.colors.high, "Hoog"],
+      [c.colors.expensive, "Duur"]
+    ];
+    return `<div class="legend">${entries.map(([color, label]) => `
+      <span><i style="background:${escapeHtml(color)}"></i>${label}</span>`).join("")}</div>`;
+  }
+
+  bareToggle() {
+    return `
+      <label class="bare-toggle">
+        <span>Kale prijs</span>
+        <input type="checkbox" ${this._showBare ? "checked" : ""} aria-label="Toon kale prijs">
+        <i aria-hidden="true"></i>
+      </label>`;
+  }
+
+  emptyState(day) {
+    const isTomorrow = day === "tomorrow";
+    return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
+  }
+
+  priceChart(points, selectedKey, now, c, selectedQuarter) {
+    const width = 720;
+    const height = c.chartHeight;
+    const pad = { left: 48, right: 8, top: 18, bottom: 32 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const values = points.flatMap((p) => [p.price, this._showBare && Number.isFinite(p.bare) ? p.bare : p.price]);
+    const rawMin = Math.min(0, ...values);
+    const rawMax = Math.max(...values, 0.01);
+    const yMax = niceMaximum(rawMax * 1.04);
+    const yMin = rawMin < 0 ? -niceMaximum(Math.abs(rawMin) * 1.08) : 0;
+    const ySpan = yMax - yMin || 1;
+    const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
+    const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
+    const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * 0.80);
+    const baseline = y(Math.max(0, yMin));
+
+    const grid = Array.from({ length: 5 }, (_, index) => {
+      const value = yMin + ((4 - index) / 4) * ySpan;
+      const yy = pad.top + (index / 4) * plotH;
+      return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" />
+        <text class="axis-label" x="${pad.left - 10}" y="${yy + 4}" text-anchor="end">${value.toFixed(2)}</text>`;
+    }).join("");
+
+    const bars = points.map((point) => {
+      const category = priceCategory(point.price, c.limits);
+      const color = c.colors[category];
+      const xx = x(point.start) + 1;
+      const yy = point.price >= 0 ? y(point.price) : baseline;
+      const hh = Math.max(1, Math.abs(y(point.price) - baseline));
+      const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
+      const key = this.quarterKey(point);
+      const isSelected = selectedQuarter && key === this.quarterKey(selectedQuarter);
+      const isCheaper = selectedQuarter && point.price < selectedQuarter.price;
+      const classes = ["price-bar", isSelected ? "selected" : "", isCheaper ? "cheaper" : ""].filter(Boolean).join(" ");
+      return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+    }).join("");
+
+    const barePoints = points.filter((p) => Number.isFinite(p.bare));
+    const barePath = this._showBare && barePoints.length > 1
+      ? `<path class="bare-line" stroke="${escapeHtml(c.colors.bare)}" d="${barePoints.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.bare).toFixed(2)}`).join(" ")}" />`
+      : "";
+
+    const nowIsSelected = dayKey(now, c.timeZone) === selectedKey;
+    const nowX = x(now);
+    const nowLine = nowIsSelected
+      ? `<line class="now-line" x1="${nowX}" y1="${pad.top}" x2="${nowX}" y2="${pad.top + plotH}" /><text class="now-label" x="${nowX + 5}" y="${pad.top + 10}">NU</text>`
+      : "";
+
+    const xTicks = [0, 6, 12, 18, 24].map((hour, index) => {
+      const xx = pad.left + (hour / 24) * plotW;
+      const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
+      return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
+    }).join("");
+
+    return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
+  }
+
+  bindPriceEvents(tomorrowAvailable) {
+    this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
+      button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
+    });
+    const toggle = this.shadowRoot.querySelector(".bare-toggle input");
+    toggle?.addEventListener("change", () => {
+      this._showBare = toggle.checked;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
+      this._selectedQuarterKey = null;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelectorAll("[data-quarter-key]").forEach((bar) => {
+      const select = () => {
+        this._selectedQuarterKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
+        this.requestRender();
+      };
+      bar.addEventListener("click", select);
+      bar.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
+    });
+  }
+
+  quarterKey(point) {
+    return point?.start instanceof Date ? point.start.toISOString() : "";
+  }
+
+  cheapestWindow(points, requestedSize) {
+    const size = Math.max(1, Math.min(points.length, Math.trunc(Number(requestedSize) || 4)));
+    if (!points.length || points.length < size) return null;
+    let best = null;
+    for (let index = 0; index <= points.length - size; index += 1) {
+      const windowPoints = points.slice(index, index + size);
+      const contiguous = windowPoints.every((point, offset) => offset === 0 ||
+        point.start.getTime() === windowPoints[offset - 1].end.getTime());
+      if (!contiguous) continue;
+      const average = windowPoints.reduce((sum, point) => sum + point.price, 0) / size;
+      if (!best || average < best.average) {
+        best = { start: windowPoints[0].start, end: windowPoints.at(-1).end, average, length: size };
+      }
+    }
+    return best;
+  }
+
+  windowLabel(quarters, intervalMinutes) {
+    const minutes = quarters * intervalMinutes;
+    if (minutes % 60 === 0) return `${minutes / 60} UUR`;
+    return `${minutes} MINUTEN`;
+  }
+
+  selectedQuarterPanel(point, points, c, locale) {
+    const cheaper = points.filter((candidate) => candidate.price < point.price).length;
+    const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+    const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
+    return `
+      <div class="quarter-detail" aria-live="polite">
+        <div>
+          <span>GESELECTEERD KWARTIER</span>
+          <strong>${escapeHtml(period)}</strong>
+          <small>${cheaper === 0 ? "Dit is het goedkoopste kwartier" : `${cheaper} kwartier${cheaper === 1 ? "" : "en"} zijn goedkoper`}</small>
+        </div>
+        <div class="quarter-prices">
+          <b>${escapeHtml(fmt(point.price))}</b>
+          ${Number.isFinite(point.bare) ? `<small>Kaal: ${escapeHtml(fmt(point.bare))}</small>` : ""}
+        </div>
+        <button class="quarter-clear" type="button" aria-label="Wis geselecteerd kwartier">&times;</button>
+      </div>`;
+  }
+
+  priceStyle() {
+    return `
+      .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 22px; }
+      .stat { container-type: inline-size; min-width: 0; overflow: hidden; min-height: 113px; padding: 14px 12px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
+      .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
+      .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(13px, 14.5cqi, 22px); line-height: 1.05; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+      .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
+      .legend span { display: inline-flex; align-items: center; gap: 6px; }
+      .legend i { width: 9px; height: 9px; border-radius: 3px; }
+      .bare-toggle { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 2px; color: var(--zp-muted); font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+      .bare-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+      .bare-toggle i { position: relative; width: 34px; height: 20px; border: 1px solid var(--zp-border); border-radius: 999px; background: rgba(148, 163, 184, .24); transition: .18s ease; }
+      .bare-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: .18s ease; }
+      .bare-toggle input:checked + i { background: color-mix(in srgb, var(--primary-color, #38bdf8) 40%, transparent); }
+      .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
+      .bare-toggle input:focus-visible + i { outline: 2px solid var(--primary-color, #38bdf8); outline-offset: 2px; }
+      .chart-wrap svg { display: block; width: 100%; height: auto; }
+      .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
+      .price-bar:hover, .price-bar:focus-visible { opacity: 1; filter: brightness(1.18); }
+      .price-bar.cheaper { opacity: 1; filter: saturate(1.25) brightness(1.08); }
+      .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 1.5; paint-order: stroke; filter: brightness(1.22); }
+      .quarter-detail { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; margin-top: 14px; padding: 14px 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 58%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 10%, var(--zp-panel)); }
+      .quarter-detail span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+      .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
+      .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
+      .quarter-prices { text-align: right; white-space: nowrap; }
+      .quarter-prices b { font-size: 17px; }
+      .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
+      .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
+      .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
+      .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
+      .cheapest-copy { min-width: 0; }
+      .cheapest-copy span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+      .cheapest-copy strong { display: block; margin-top: 4px; font-size: 13px; }
+      .cheapest-price { font-size: 16px; font-weight: 800; white-space: nowrap; }
+      @media (max-width: 520px) {
+        .stats { gap: 7px; }
+        .stat { min-height: 104px; padding: 12px 9px; }
+        .stat strong { font-size: clamp(12px, 14cqi, 18px); }
+        .stat small { font-size: 10px; }
+        .chart-top { align-items: flex-start; }
+        .cheapest { grid-template-columns: auto 1fr; }
+        .cheapest-price { grid-column: 2; }
+        .quarter-detail { grid-template-columns: 1fr auto; }
+        .quarter-clear { position: absolute; top: 8px; right: 8px; }
+        .quarter-prices { padding-right: 32px; }
+      }
+    `;
+  }
+}
+
+registerCard({
+  type: "zonneplan-price-card",
+  element: ZonneplanPriceCard,
+  name: "Zonneplan Stroomprijzen",
+  description: "Kwartierprijzen van Zonneplan met Vandaag/Morgen-selectie.",
+});
+Object.assign(__exports, { ZonneplanPriceCard });
+return __exports;
