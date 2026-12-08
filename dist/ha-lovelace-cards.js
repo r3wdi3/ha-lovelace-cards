@@ -1,0 +1,1788 @@
+/* Home Assistant Energy Cards v1.2.0 | generated file: edit src/, not dist/ */
+(() => {
+  "use strict";
+  const __modules = {
+    "src/index.js": (__require) => {
+      const __exports = {};
+      /**
+       * HA Lovelace Cards bundle entry point.
+       * Add each new card here; the build produces one HACS-friendly file.
+       */
+      __require("src/cards/opwek-forecast-card.js");
+      __require("src/cards/zonneplan-price-card.js");
+      __require("src/cards/zonneplan-sustainability-card.js");
+      const { ZONNEPLAN_CARD_VERSION } = __require("src/constants/zonneplan.js");
+      console.info(
+        `%c ZONNEPLAN ENERGY CARDS %c v${ZONNEPLAN_CARD_VERSION} `,
+        "color:#07131f;background:#22d3ee;font-weight:700;padding:3px 6px;border-radius:4px 0 0 4px",
+        "color:#e5e7eb;background:#334155;font-weight:700;padding:3px 6px;border-radius:0 4px 4px 0",
+      );
+      return __exports;
+    },
+    "src/cards/opwek-forecast-card.js": (__require) => {
+      const __exports = {};
+      const { registerCard } = __require("src/components/card-registry.js");
+      const {
+        asArray,
+        finiteNumber,
+        clamp,
+        escapeHtml,
+        startOfLocalDay,
+        addDays,
+        sameLocalDay,
+        parseTimestamp,
+        powerToWatts,
+        energyToKwh,
+        formatNumber,
+        formatEnergy,
+        formatPower,
+        formatAxisPower,
+        niceMaximum,
+        pathFromPoints,
+        nearestPoint,
+      } = __require("src/utils/opwek.js");
+      const OPWEK_FORECAST_CARD_VERSION = "1.1.0";
+      
+      class OpwekForecastCard extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: "open" });
+          this._config = null;
+          this._hass = null;
+          this._day = "today";
+          this._actualPoints = [];
+          this._historyError = "";
+          this._loadingHistory = false;
+          this._refreshTimer = null;
+          this._refreshPromise = null;
+          this._lastStateSignature = "";
+          this._gradientId = `forecast-area-${Math.random().toString(36).slice(2, 9)}`;
+        }
+      
+        static getStubConfig() {
+          return {
+            title: "Opwek & voorspelling",
+            actual_entity: "sensor.huawei_sun2000_power_total",
+            daily_energy_entity: "sensor.huawei_pv_opbrengst_vandaag",
+            forecast_today_entities: [
+              "sensor.solar_forecast_voorkant_energy_production_today",
+              "sensor.solar_forecast_zijkant_energy_production_today",
+            ],
+            forecast_tomorrow_entities: [
+              "sensor.solar_forecast_voorkant_energy_production_tomorrow",
+              "sensor.solar_forecast_zijkant_energy_production_tomorrow",
+            ],
+            refresh_interval: 600,
+            resample_minutes: 30,
+          };
+        }
+      
+        setConfig(config) {
+          if (!config || !config.actual_entity) {
+            throw new Error("actual_entity is verplicht");
+          }
+      
+          const todayEntities = asArray(config.forecast_today_entities);
+          const tomorrowEntities = asArray(config.forecast_tomorrow_entities);
+          const legacyEntities = asArray(config.forecast_entities);
+          if (!todayEntities.length && !tomorrowEntities.length && !legacyEntities.length) {
+            throw new Error("Configureer forecast_today_entities, forecast_tomorrow_entities of forecast_entities");
+          }
+      
+          this._config = {
+            title: "Opwek & voorspelling",
+            subtitle: "Huawei + Open-Meteo",
+            daily_energy_entity: "sensor.huawei_pv_opbrengst_vandaag",
+            refresh_interval: 600,
+            resample_minutes: 30,
+            chart_height: 310,
+            actual_color: "#d6a552",
+            forecast_color: "#55d6ff",
+            accent_color: "#f2bd4f",
+            show_live_details: true,
+            ...config,
+            forecast_today_entities: todayEntities,
+            forecast_tomorrow_entities: tomorrowEntities,
+            forecast_entities: legacyEntities,
+          };
+      
+          this._day = "today";
+          this._actualPoints = [];
+          this._historyError = "";
+          this._restartTimer();
+          this._render();
+          this._requestRefresh(true);
+        }
+      
+        set hass(hass) {
+          this._hass = hass;
+          if (!this._config) return;
+      
+          const signature = this._stateSignature();
+          const firstLoad = !this._lastStateSignature;
+          if (signature !== this._lastStateSignature) {
+            this._lastStateSignature = signature;
+            this._render();
+          }
+          if (firstLoad) this._requestRefresh(true);
+        }
+      
+        getCardSize() {
+          return 7;
+        }
+      
+        connectedCallback() {
+          this._restartTimer();
+          this._requestRefresh(true);
+        }
+      
+        disconnectedCallback() {
+          if (this._refreshTimer) window.clearInterval(this._refreshTimer);
+          this._refreshTimer = null;
+        }
+      
+        _restartTimer() {
+          if (this._refreshTimer) window.clearInterval(this._refreshTimer);
+          if (!this.isConnected || !this._config) return;
+          const seconds = Math.max(30, finiteNumber(this._config.refresh_interval) || 600);
+          this._refreshTimer = window.setInterval(() => this._requestRefresh(true), seconds * 1000);
+        }
+      
+        _stateSignature() {
+          if (!this._hass || !this._config) return "";
+          const ids = [
+            this._config.actual_entity,
+            this._config.daily_energy_entity,
+            ...this._allForecastEntityIds(),
+          ].filter(Boolean);
+          return ids.map((id) => {
+            const state = this._hass.states[id];
+            return state ? `${id}:${state.state}:${state.last_updated || ""}` : `${id}:missing`;
+          }).join("|");
+        }
+      
+        _allForecastEntityIds() {
+          const ids = [
+            ...this._config.forecast_today_entities,
+            ...this._config.forecast_tomorrow_entities,
+            ...this._config.forecast_entities,
+          ];
+          return [...new Set(ids)];
+        }
+      
+        _forecastIdsForDay(day) {
+          const explicit = day === "today"
+            ? this._config.forecast_today_entities
+            : this._config.forecast_tomorrow_entities;
+          if (explicit.length) return explicit;
+      
+          const suffix = day === "today" ? "today" : "tomorrow";
+          const matching = this._config.forecast_entities.filter((id) => {
+            const normalized = id.toLowerCase();
+            return normalized.includes(`_${suffix}`) || normalized.endsWith(suffix);
+          });
+          return matching.length ? matching : this._config.forecast_entities;
+        }
+      
+        _dayRange(day) {
+          const today = startOfLocalDay(new Date());
+          const start = day === "tomorrow" ? addDays(today, 1) : today;
+          return { start, end: addDays(start, 1) };
+        }
+      
+        _forecastPoints(day = null) {
+          if (!this._hass) return [];
+          const entityIds = day ? this._forecastIdsForDay(day) : this._allForecastEntityIds();
+          const totals = new Map();
+      
+          entityIds.forEach((id) => {
+            const state = this._hass.states[id];
+            const watts = state && state.attributes ? state.attributes.watts : null;
+            if (!watts || typeof watts !== "object") return;
+      
+            Object.entries(watts).forEach(([rawTimestamp, rawPower]) => {
+              const date = parseTimestamp(rawTimestamp);
+              const power = finiteNumber(rawPower);
+              if (!date || power == null) return;
+              const timestamp = date.getTime();
+              totals.set(timestamp, (totals.get(timestamp) || 0) + power);
+            });
+          });
+      
+          return [...totals.entries()]
+            .map(([timestamp, power]) => ({ x: new Date(timestamp), y: Math.max(0, power) }))
+            .sort((left, right) => left.x - right.x);
+        }
+      
+        _forecastPointsForDay(day) {
+          const range = this._dayRange(day);
+          return this._forecastPoints(day).filter((point) => point.x >= range.start && point.x < range.end);
+        }
+      
+        _expectedEnergy(day, points) {
+          if (!this._hass) return null;
+          const ids = this._forecastIdsForDay(day);
+          let total = 0;
+          let count = 0;
+      
+          ids.forEach((id) => {
+            const state = this._hass.states[id];
+            if (!state) return;
+            const energy = energyToKwh(state.state, state.attributes && state.attributes.unit_of_measurement);
+            if (energy == null) return;
+            total += energy;
+            count += 1;
+          });
+      
+          if (count) return total;
+          return this._integrateForecast(points, day);
+        }
+      
+        _integrateForecast(points, day) {
+          if (!points.length) return null;
+          const range = this._dayRange(day);
+          const sorted = points.slice().sort((left, right) => left.x - right.x);
+          const bounded = [];
+      
+          if (sorted[0].x.getTime() > range.start.getTime()) {
+            bounded.push({ x: range.start, y: 0 });
+          }
+          bounded.push(...sorted);
+          if (sorted[sorted.length - 1].x.getTime() < range.end.getTime()) {
+            bounded.push({ x: range.end, y: 0 });
+          }
+      
+          let wattHours = 0;
+          for (let index = 1; index < bounded.length; index += 1) {
+            const left = bounded[index - 1];
+            const right = bounded[index];
+            const hours = (right.x.getTime() - left.x.getTime()) / 3600000;
+            if (hours <= 0 || hours > 6) continue;
+            wattHours += ((left.y + right.y) / 2) * hours;
+          }
+          return wattHours / 1000;
+        }
+      
+        _actualEnergyToday() {
+          if (!this._hass || !this._config.daily_energy_entity) return null;
+          const state = this._hass.states[this._config.daily_energy_entity];
+          if (!state) return null;
+          return energyToKwh(state.state, state.attributes && state.attributes.unit_of_measurement);
+        }
+      
+        _actualPowerNow() {
+          if (!this._hass) return null;
+          const state = this._hass.states[this._config.actual_entity];
+          if (!state) return null;
+          return powerToWatts(state.state, state.attributes && state.attributes.unit_of_measurement);
+        }
+      
+        async _requestRefresh(fetchHistory) {
+          if (!this._config || !this._hass) return;
+          if (this._refreshPromise) return this._refreshPromise;
+      
+          this._refreshPromise = this._refresh(fetchHistory)
+            .catch((error) => {
+              this._historyError = error && error.message ? error.message : String(error);
+              this._loadingHistory = false;
+              this._render();
+            })
+            .finally(() => {
+              this._refreshPromise = null;
+            });
+          return this._refreshPromise;
+        }
+      
+        async _refresh(fetchHistory) {
+          const requestedDay = this._day;
+          if (fetchHistory && requestedDay === "today") {
+            this._loadingHistory = true;
+            this._render();
+            try {
+              const points = await this._loadActualHistory();
+              if (this._day === requestedDay) {
+                this._actualPoints = points;
+                this._historyError = "";
+              }
+            } catch (error) {
+              if (this._day === requestedDay) {
+                this._actualPoints = [];
+                this._historyError = error && error.message ? error.message : String(error);
+              }
+            }
+            this._loadingHistory = false;
+          } else if (requestedDay === "tomorrow") {
+            this._actualPoints = [];
+            this._historyError = "";
+          }
+          this._render();
+        }
+      
+        async _loadActualHistory() {
+          if (!this._hass || typeof this._hass.callApi !== "function") return [];
+          const range = this._dayRange("today");
+          const now = new Date();
+          const end = now < range.end ? now : range.end;
+          const entity = this._config.actual_entity;
+          const url = `history/period/${range.start.toISOString()}`
+            + `?filter_entity_id=${encodeURIComponent(entity)}`
+            + `&end_time=${encodeURIComponent(end.toISOString())}`
+            + "&no_attributes";
+          const response = await this._hass.callApi("GET", url);
+          const states = Array.isArray(response) && Array.isArray(response[0]) ? response[0] : [];
+          const unit = this._hass.states[entity]
+            && this._hass.states[entity].attributes
+            && this._hass.states[entity].attributes.unit_of_measurement;
+      
+          const samples = states.map((item) => {
+            const timestamp = parseTimestamp(item.last_changed || item.last_updated || item.lu);
+            const watts = powerToWatts(item.state != null ? item.state : item.s, unit);
+            return timestamp && watts != null ? { x: timestamp, y: Math.max(0, watts) } : null;
+          }).filter(Boolean).sort((left, right) => left.x - right.x);
+      
+          return this._resampleHistory(samples, range.start, end);
+        }
+      
+        _resampleHistory(samples, start, end) {
+          if (!samples.length || end <= start) return [];
+          const minutes = clamp(finiteNumber(this._config.resample_minutes) || 30, 5, 120);
+          const binMs = minutes * 60 * 1000;
+          const result = [];
+          let sampleIndex = 0;
+          let currentValue = 0;
+      
+          while (sampleIndex < samples.length && samples[sampleIndex].x <= start) {
+            currentValue = samples[sampleIndex].y;
+            sampleIndex += 1;
+          }
+      
+          for (let binStartMs = start.getTime(); binStartMs < end.getTime(); binStartMs += binMs) {
+            const binEndMs = Math.min(binStartMs + binMs, end.getTime());
+            let cursor = binStartMs;
+            let weighted = 0;
+            let covered = 0;
+      
+            while (sampleIndex < samples.length && samples[sampleIndex].x.getTime() < binEndMs) {
+              const changeMs = Math.max(cursor, samples[sampleIndex].x.getTime());
+              if (changeMs > cursor) {
+                weighted += currentValue * (changeMs - cursor);
+                covered += changeMs - cursor;
+              }
+              currentValue = samples[sampleIndex].y;
+              cursor = changeMs;
+              sampleIndex += 1;
+            }
+      
+            if (binEndMs > cursor) {
+              weighted += currentValue * (binEndMs - cursor);
+              covered += binEndMs - cursor;
+            }
+      
+            if (covered > 0) {
+              result.push({
+                x: new Date((binStartMs + binEndMs) / 2),
+                y: weighted / covered,
+                start: new Date(binStartMs),
+                end: new Date(binEndMs),
+              });
+            }
+          }
+          return result;
+        }
+      
+        _model() {
+          const forecast = this._forecastPointsForDay(this._day);
+          const tomorrowPoints = this._forecastPointsForDay("tomorrow");
+          const expected = this._expectedEnergy(this._day, forecast);
+          const actualEnergy = this._day === "today" ? this._actualEnergyToday() : null;
+          const progress = this._day === "today" && actualEnergy != null && expected != null && expected > 0
+            ? (actualEnergy / expected) * 100
+            : null;
+          const now = new Date();
+          const forecastNow = this._day === "today" ? nearestPoint(forecast, now.getTime()) : null;
+          const forecastPeak = forecast.length ? Math.max(...forecast.map((point) => point.y)) : null;
+          const tomorrowExpected = this._expectedEnergy("tomorrow", tomorrowPoints);
+          const tomorrowAvailable = tomorrowPoints.length > 0 || tomorrowExpected != null;
+      
+          return {
+            forecast,
+            actual: this._day === "today" ? this._actualPoints : [],
+            expected,
+            actualEnergy,
+            progress,
+            actualPower: this._day === "today" ? this._actualPowerNow() : null,
+            forecastNow: forecastNow ? forecastNow.y : null,
+            forecastPeak,
+            tomorrowAvailable,
+          };
+        }
+      
+        _render() {
+          if (!this.shadowRoot) return;
+          if (!this._config) {
+            this.shadowRoot.innerHTML = "";
+            return;
+          }
+      
+          if (!this._hass) {
+            this.shadowRoot.innerHTML = `<ha-card><div class="initial">Wachten op Home Assistant...</div></ha-card>${this._styles()}`;
+            return;
+          }
+      
+          let activeModel = this._model();
+          if (this._day === "tomorrow" && !activeModel.tomorrowAvailable) {
+            this._day = "today";
+            activeModel = this._model();
+          }
+          const tomorrowDisabled = !activeModel.tomorrowAvailable;
+          const chart = this._chartMarkup(activeModel);
+          const progressText = Number.isFinite(activeModel.progress)
+            ? `${formatNumber(activeModel.progress, 0)}%`
+            : "--";
+          const progressClass = Number.isFinite(activeModel.progress) && activeModel.progress >= 100 ? " complete" : "";
+          const actualSub = this._day === "today" ? "Werkelijke dagopbrengst" : "Nog niet beschikbaar";
+          const progressSub = this._day === "today" ? "Van de dagverwachting" : "Na productie beschikbaar";
+          const tomorrowTitle = tomorrowDisabled ? "Nog geen voorspelling voor morgen" : "Toon morgen";
+      
+          this.shadowRoot.innerHTML = `
+            ${this._styles()}
+            <ha-card>
+              <div class="card-shell">
+                <header>
+                  <div class="heading">
+                    <div class="sun-mark" aria-hidden="true">&#9728;</div>
+                    <div>
+                      <h2>${escapeHtml(this._config.title)}</h2>
+                      <p>${escapeHtml(this._config.subtitle)}</p>
+                    </div>
+                  </div>
+                  <div class="day-switch" role="group" aria-label="Dagselectie">
+                    <button class="day-button ${this._day === "today" ? "active" : ""}" data-day="today">Vandaag</button>
+                    <button class="day-button ${this._day === "tomorrow" ? "active" : ""}" data-day="tomorrow" ${tomorrowDisabled ? "disabled" : ""} title="${tomorrowTitle}">Morgen</button>
+                  </div>
+                </header>
+      
+                <section class="stats" aria-label="Dagopbrengst">
+                  <article class="stat actual-stat">
+                    <span class="stat-label">Vandaag opgewekt</span>
+                    <strong>${this._day === "today" ? formatEnergy(activeModel.actualEnergy) : "--"}</strong>
+                    <small>${actualSub}</small>
+                  </article>
+                  <article class="stat forecast-stat">
+                    <span class="stat-label">Verwacht totaal</span>
+                    <strong>${formatEnergy(activeModel.expected)}</strong>
+                    <small>${this._day === "today" ? "Voorspelling voor vandaag" : "Voorspelling voor morgen"}</small>
+                  </article>
+                  <article class="stat progress-stat${progressClass}">
+                    <span class="stat-label">Voortgang</span>
+                    <strong>${progressText}</strong>
+                    <small>${progressSub}</small>
+                  </article>
+                </section>
+      
+                <section class="chart-section">
+                  <div class="chart-heading">
+                    <div class="legend">
+                      <span><i class="legend-bar"></i>Werkelijke opwek</span>
+                      <span><i class="legend-line"></i>Verwachte opwek</span>
+                    </div>
+                    ${this._loadingHistory ? '<span class="loading">Historie laden...</span>' : ""}
+                  </div>
+                  ${chart}
+                  ${this._historyError ? `<div class="warning">Werkelijke historie kon niet worden geladen: ${escapeHtml(this._historyError)}</div>` : ""}
+                </section>
+      
+                ${this._config.show_live_details === false ? "" : `
+                  <footer class="live-details">
+                    <span><b>Nu</b>${formatPower(activeModel.actualPower)}</span>
+                    <span><b>Verwacht nu</b>${formatPower(activeModel.forecastNow)}</span>
+                    <span><b>Voorspelde piek</b>${formatPower(activeModel.forecastPeak)}</span>
+                  </footer>
+                `}
+              </div>
+            </ha-card>
+          `;
+      
+          this._attachEvents(activeModel);
+        }
+      
+        _chartMarkup(model) {
+          const height = clamp(finiteNumber(this._config.chart_height) || 310, 220, 500);
+          const width = 1000;
+          const plot = { left: 74, right: 24, top: 18, bottom: 45 };
+          const plotWidth = width - plot.left - plot.right;
+          const plotHeight = height - plot.top - plot.bottom;
+          const range = this._dayRange(this._day);
+          const startMs = range.start.getTime();
+          const endMs = range.end.getTime();
+          const values = [
+            ...model.forecast.map((point) => point.y),
+            ...model.actual.map((point) => point.y),
+          ];
+          const yMax = niceMaximum(values.length ? Math.max(...values) : 0);
+          const xScale = (timestamp) => plot.left + ((timestamp - startMs) / (endMs - startMs)) * plotWidth;
+          const yScale = (value) => plot.top + plotHeight - (clamp(value, 0, yMax) / yMax) * plotHeight;
+          const forecastPath = pathFromPoints(model.forecast, xScale, yScale);
+          const areaPath = forecastPath
+            ? `${forecastPath} L${xScale(model.forecast[model.forecast.length - 1].x.getTime()).toFixed(2)},${(plot.top + plotHeight).toFixed(2)} L${xScale(model.forecast[0].x.getTime()).toFixed(2)},${(plot.top + plotHeight).toFixed(2)} Z`
+            : "";
+      
+          const grid = [];
+          for (let index = 0; index <= 4; index += 1) {
+            const value = (yMax / 4) * index;
+            const y = yScale(value);
+            grid.push(`<line class="grid-line" x1="${plot.left}" y1="${y}" x2="${width - plot.right}" y2="${y}"></line>`);
+            grid.push(`<text class="axis-label y-label" x="${plot.left - 12}" y="${y + 4}" text-anchor="end">${escapeHtml(formatAxisPower(value))}</text>`);
+          }
+      
+          const xLabels = [0, 6, 12, 18, 24].map((hour) => {
+            const timestamp = startMs + (hour / 24) * (endMs - startMs);
+            const x = xScale(timestamp);
+            return `<text class="axis-label" x="${x}" y="${height - 14}" text-anchor="${hour === 0 ? "start" : hour === 24 ? "end" : "middle"}">${String(hour).padStart(2, "0")}:00</text>`;
+          }).join("");
+      
+          const minutes = clamp(finiteNumber(this._config.resample_minutes) || 30, 5, 120);
+          const nominalBarWidth = (minutes / (24 * 60)) * plotWidth;
+          const bars = model.actual.map((point) => {
+            const x = xScale(point.x.getTime());
+            const y = yScale(point.y);
+            const barWidth = Math.max(2, nominalBarWidth * 0.72);
+            const barHeight = plot.top + plotHeight - y;
+            return `<rect class="actual-bar" x="${(x - barWidth / 2).toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth.toFixed(2)}" height="${Math.max(0, barHeight).toFixed(2)}" rx="3"></rect>`;
+          }).join("");
+      
+          const now = new Date();
+          const nowLine = this._day === "today" && now >= range.start && now < range.end
+            ? `<line class="now-line" x1="${xScale(now.getTime())}" y1="${plot.top}" x2="${xScale(now.getTime())}" y2="${plot.top + plotHeight}"></line><text class="now-label" x="${xScale(now.getTime())}" y="${plot.top + 11}" text-anchor="middle">NU</text>`
+            : "";
+      
+          const empty = !model.forecast.length && !model.actual.length
+            ? `<div class="empty">Geen grafiekgegevens voor ${this._day === "today" ? "vandaag" : "morgen"}.</div>`
+            : "";
+      
+          return `
+            <div class="chart-wrap" style="--chart-height:${height}px">
+              <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Werkelijke en verwachte zonneopwek">
+                <defs>
+                  <linearGradient id="${this._gradientId}" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="${escapeHtml(this._config.forecast_color)}" stop-opacity="0.22"></stop>
+                    <stop offset="100%" stop-color="${escapeHtml(this._config.forecast_color)}" stop-opacity="0"></stop>
+                  </linearGradient>
+                </defs>
+                <g>${grid.join("")}</g>
+                ${areaPath ? `<path class="forecast-area" fill="url(#${this._gradientId})" d="${areaPath}"></path>` : ""}
+                <g>${bars}</g>
+                ${forecastPath ? `<path class="forecast-line" d="${forecastPath}"></path>` : ""}
+                ${nowLine}
+                <g>${xLabels}</g>
+                <rect class="chart-hit" x="${plot.left}" y="${plot.top}" width="${plotWidth}" height="${plotHeight}" data-start="${startMs}" data-end="${endMs}" data-left="${plot.left}" data-width="${plotWidth}"></rect>
+              </svg>
+              <div class="tooltip" hidden></div>
+              ${empty}
+            </div>
+          `;
+        }
+      
+        _attachEvents(model) {
+          this.shadowRoot.querySelectorAll(".day-button").forEach((button) => {
+            button.addEventListener("click", () => {
+              const day = button.dataset.day;
+              if (!day || button.disabled || day === this._day) return;
+              this._day = day;
+              this._actualPoints = [];
+              this._render();
+              this._requestRefresh(day === "today");
+            });
+          });
+      
+          const hit = this.shadowRoot.querySelector(".chart-hit");
+          const tooltip = this.shadowRoot.querySelector(".tooltip");
+          const wrapper = this.shadowRoot.querySelector(".chart-wrap");
+          if (!hit || !tooltip || !wrapper) return;
+      
+          hit.addEventListener("pointermove", (event) => {
+            const svg = hit.ownerSVGElement;
+            const svgRect = svg.getBoundingClientRect();
+            const wrapperRect = wrapper.getBoundingClientRect();
+            const viewX = ((event.clientX - svgRect.left) / svgRect.width) * 1000;
+            const plotLeft = Number(hit.dataset.left);
+            const plotWidth = Number(hit.dataset.width);
+            const ratio = clamp((viewX - plotLeft) / plotWidth, 0, 1);
+            const timestamp = Number(hit.dataset.start) + ratio * (Number(hit.dataset.end) - Number(hit.dataset.start));
+            const forecast = nearestPoint(model.forecast, timestamp);
+            const actual = nearestPoint(model.actual, timestamp);
+            const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(timestamp));
+            tooltip.innerHTML = `
+              <b>${escapeHtml(time)}</b>
+              <span><i class="tip-actual"></i>Werkelijk: ${formatPower(actual && actual.y)}</span>
+              <span><i class="tip-forecast"></i>Verwacht: ${formatPower(forecast && forecast.y)}</span>
+            `;
+            tooltip.hidden = false;
+            const desiredLeft = event.clientX - wrapperRect.left + 14;
+            tooltip.style.left = `${clamp(desiredLeft, 8, Math.max(8, wrapperRect.width - 190))}px`;
+            tooltip.style.top = `${clamp(event.clientY - wrapperRect.top - 54, 8, Math.max(8, wrapperRect.height - 96))}px`;
+          });
+      
+          hit.addEventListener("pointerleave", () => {
+            tooltip.hidden = true;
+          });
+        }
+      
+        _styles() {
+          const actual = escapeHtml(this._config ? this._config.actual_color : "#d6a552");
+          const forecast = escapeHtml(this._config ? this._config.forecast_color : "#55d6ff");
+          const accent = escapeHtml(this._config ? this._config.accent_color : "#f2bd4f");
+          return `
+            <style>
+              :host {
+                display: block;
+                --actual: ${actual};
+                --forecast: ${forecast};
+                --accent: ${accent};
+                --surface: color-mix(in srgb, var(--card-background-color, #111827) 92%, white 8%);
+                --surface-strong: color-mix(in srgb, var(--card-background-color, #111827) 84%, white 16%);
+                --muted: var(--secondary-text-color, #94a3b8);
+                --text: var(--primary-text-color, #f8fafc);
+                --divider: color-mix(in srgb, var(--divider-color, #334155) 65%, transparent 35%);
+              }
+              * { box-sizing: border-box; }
+              ha-card {
+                overflow: hidden;
+                color: var(--text);
+                background:
+                  radial-gradient(circle at 5% 0%, color-mix(in srgb, var(--accent) 12%, transparent 88%), transparent 34%),
+                  var(--ha-card-background, var(--card-background-color, #111827));
+              }
+              .card-shell { padding: 22px; }
+              .initial { padding: 28px; color: var(--muted); }
+              header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 18px;
+                margin-bottom: 18px;
+              }
+              .heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+              .sun-mark {
+                display: grid;
+                place-items: center;
+                width: 42px;
+                height: 42px;
+                flex: 0 0 42px;
+                border-radius: 14px;
+                color: var(--accent);
+                background: color-mix(in srgb, var(--accent) 13%, transparent 87%);
+                box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 23%, transparent 77%);
+                font-size: 25px;
+              }
+              h2 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 720; letter-spacing: -0.02em; }
+              header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+              .day-switch {
+                display: flex;
+                gap: 4px;
+                padding: 4px;
+                border-radius: 12px;
+                background: color-mix(in srgb, var(--surface-strong) 85%, transparent 15%);
+                border: 1px solid var(--divider);
+              }
+              .day-button {
+                border: 0;
+                border-radius: 9px;
+                padding: 8px 13px;
+                font: inherit;
+                font-size: 12px;
+                font-weight: 650;
+                color: var(--muted);
+                background: transparent;
+                cursor: pointer;
+                transition: 160ms ease;
+              }
+              .day-button:hover:not(:disabled) { color: var(--text); }
+              .day-button.active {
+                color: #111827;
+                background: var(--accent);
+                box-shadow: 0 5px 16px color-mix(in srgb, var(--accent) 24%, transparent 76%);
+              }
+              .day-button:disabled { opacity: 0.34; cursor: not-allowed; }
+              .stats {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 10px;
+                margin-bottom: 18px;
+              }
+              .stat {
+                position: relative;
+                min-width: 0;
+                padding: 14px 15px 13px;
+                border: 1px solid var(--divider);
+                border-radius: 14px;
+                background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--surface) 75%, transparent 25%));
+                overflow: hidden;
+              }
+              .stat::before {
+                content: "";
+                position: absolute;
+                inset: 0 auto 0 0;
+                width: 3px;
+                background: var(--actual);
+              }
+              .forecast-stat::before { background: var(--forecast); }
+              .progress-stat::before { background: var(--accent); }
+              .progress-stat.complete::before { background: #22c55e; }
+              .stat-label { display: block; color: var(--muted); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.055em; }
+              .stat strong { display: block; margin-top: 7px; font-size: clamp(18px, 3vw, 25px); line-height: 1; letter-spacing: -0.035em; white-space: nowrap; }
+              .stat small { display: block; margin-top: 7px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+              .chart-section {
+                padding: 14px 14px 7px;
+                border: 1px solid var(--divider);
+                border-radius: 16px;
+                background: color-mix(in srgb, var(--card-background-color, #111827) 82%, transparent 18%);
+              }
+              .chart-heading { display: flex; min-height: 24px; align-items: center; justify-content: space-between; gap: 12px; }
+              .legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 11px; }
+              .legend span { display: inline-flex; align-items: center; gap: 6px; }
+              .legend i { display: inline-block; }
+              .legend-bar { width: 9px; height: 9px; border-radius: 3px; background: var(--actual); }
+              .legend-line { width: 16px; height: 2px; border-radius: 2px; background: var(--forecast); box-shadow: 0 0 8px color-mix(in srgb, var(--forecast) 45%, transparent 55%); }
+              .loading { color: var(--muted); font-size: 10px; }
+              .chart-wrap { position: relative; height: var(--chart-height); margin-top: 3px; }
+              .chart { width: 100%; height: 100%; overflow: visible; }
+              .grid-line { stroke: var(--divider); stroke-width: 1; vector-effect: non-scaling-stroke; }
+              .axis-label { fill: var(--muted); font: 25px sans-serif; }
+              .y-label { font-size: 23px; }
+              .actual-bar { fill: var(--actual); opacity: 0.88; vector-effect: non-scaling-stroke; }
+              .forecast-line { fill: none; stroke: var(--forecast); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--forecast) 40%, transparent 60%)); }
+              .now-line { stroke: color-mix(in srgb, var(--text) 48%, transparent 52%); stroke-width: 1.3; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+              .now-label { fill: var(--text); font: 700 21px sans-serif; paint-order: stroke; stroke: var(--card-background-color, #111827); stroke-width: 4px; }
+              .chart-hit { fill: transparent; cursor: crosshair; pointer-events: all; }
+              .tooltip {
+                position: absolute;
+                z-index: 4;
+                min-width: 172px;
+                padding: 10px 11px;
+                border: 1px solid var(--divider);
+                border-radius: 10px;
+                color: var(--text);
+                background: color-mix(in srgb, var(--card-background-color, #111827) 94%, black 6%);
+                box-shadow: 0 12px 35px rgba(0, 0, 0, 0.28);
+                pointer-events: none;
+                font-size: 11px;
+                backdrop-filter: blur(10px);
+              }
+              .tooltip b { display: block; margin-bottom: 6px; }
+              .tooltip span { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); }
+              .tooltip i { width: 7px; height: 7px; border-radius: 50%; background: var(--actual); }
+              .tooltip .tip-forecast { background: var(--forecast); }
+              .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; pointer-events: none; }
+              .warning { margin: 2px 6px 7px; color: var(--warning-color, #f59e0b); font-size: 11px; }
+              .live-details {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 9px 20px;
+                padding: 14px 3px 0;
+                color: var(--text);
+                font-size: 11px;
+              }
+              .live-details span { display: inline-flex; gap: 7px; }
+              .live-details b { color: var(--muted); font-weight: 550; }
+              @media (max-width: 600px) {
+                .card-shell { padding: 16px; }
+                header { align-items: flex-start; }
+                .sun-mark { display: none; }
+                .day-button { padding: 7px 10px; }
+                .stats { gap: 7px; }
+                .stat { padding: 12px 10px 11px; }
+                .stat-label { font-size: 9px; }
+                .stat strong { font-size: 17px; }
+                .stat small { display: none; }
+                .chart-section { padding-inline: 8px; }
+                .live-details { gap: 8px 14px; }
+              }
+              @media (max-width: 390px) {
+                header { flex-direction: column; }
+                .day-switch { width: 100%; }
+                .day-button { flex: 1; }
+                .stats { grid-template-columns: 1fr; }
+                .stat small { display: block; }
+              }
+            </style>
+          `;
+        }
+      }
+      
+      registerCard({
+        type: "opwek-forecast-card",
+        element: OpwekForecastCard,
+        name: "Opwek & Voorspelling Card",
+        description: "Huawei PV-opwek en Open-Meteo Solar Forecast in een moderne kaart.",
+        preview: true,
+      });
+      
+      console.info(
+        `%c OPWEK FORECAST CARD v${OPWEK_FORECAST_CARD_VERSION} `,
+        "color:#111827;background:#f2bd4f;font-weight:700;padding:3px 7px;border-radius:4px;",
+      );
+      Object.assign(__exports, { OPWEK_FORECAST_CARD_VERSION, OpwekForecastCard });
+      return __exports;
+    },
+    "src/components/card-registry.js": (__require) => {
+      const __exports = {};
+      /** Register a Lovelace custom element and expose it in the card picker. */
+      function registerCard({ type, element, name, description, preview }) {
+        if (!customElements.get(type)) {
+          customElements.define(type, element);
+        }
+      
+        window.customCards = window.customCards || [];
+        if (!window.customCards.some((card) => card.type === type)) {
+          const metadata = { type, name, description };
+          if (preview !== undefined) metadata.preview = preview;
+          window.customCards.push(metadata);
+        }
+      }
+      Object.assign(__exports, { registerCard });
+      return __exports;
+    },
+    "src/utils/opwek.js": (__require) => {
+      const __exports = {};
+      function asArray(value) {
+        if (Array.isArray(value)) return value.filter(Boolean);
+        if (typeof value === "string" && value.trim()) return [value.trim()];
+        return [];
+      }
+      
+      function finiteNumber(value) {
+        const number = Number(value);
+        return Number.isFinite(number) ? number : null;
+      }
+      
+      function clamp(value, min, max) {
+        return Math.min(max, Math.max(min, value));
+      }
+      
+      function escapeHtml(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+      
+      function startOfLocalDay(date) {
+        const result = new Date(date);
+        result.setHours(0, 0, 0, 0);
+        return result;
+      }
+      
+      function addDays(date, days) {
+        const result = new Date(date);
+        result.setDate(result.getDate() + days);
+        return result;
+      }
+      
+      function sameLocalDay(left, right) {
+        return left.getFullYear() === right.getFullYear()
+          && left.getMonth() === right.getMonth()
+          && left.getDate() === right.getDate();
+      }
+      
+      function parseTimestamp(value) {
+        if (value instanceof Date) return new Date(value.getTime());
+        if (typeof value === "number") {
+          const date = new Date(value > 100000000000 ? value : value * 1000);
+          return Number.isNaN(date.getTime()) ? null : date;
+        }
+        if (typeof value !== "string") return null;
+        const normalized = value.includes(" ") && !value.includes("T")
+          ? value.replace(" ", "T")
+          : value;
+        const date = new Date(normalized);
+        return Number.isNaN(date.getTime()) ? null : date;
+      }
+      
+      function powerToWatts(value, unit) {
+        const number = finiteNumber(value);
+        if (number == null) return null;
+        const normalized = String(unit || "W").trim().toLowerCase();
+        if (normalized === "kw") return number * 1000;
+        if (normalized === "mw") return number * 1000000;
+        return number;
+      }
+      
+      function energyToKwh(value, unit) {
+        const number = finiteNumber(value);
+        if (number == null) return null;
+        const normalized = String(unit || "kWh").trim().toLowerCase();
+        if (normalized === "wh") return number / 1000;
+        if (normalized === "mwh") return number * 1000;
+        return number;
+      }
+      
+      function formatNumber(value, decimals) {
+        if (!Number.isFinite(value)) return "--";
+        return new Intl.NumberFormat(undefined, {
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        }).format(value);
+      }
+      
+      function formatEnergy(value) {
+        if (!Number.isFinite(value)) return "--";
+        const decimals = Math.abs(value) < 10 ? 2 : 1;
+        return `${formatNumber(value, decimals)} kWh`;
+      }
+      
+      function formatPower(value) {
+        if (!Number.isFinite(value)) return "--";
+        if (Math.abs(value) >= 1000) return `${formatNumber(value / 1000, 2)} kW`;
+        return `${formatNumber(value, 0)} W`;
+      }
+      
+      function formatAxisPower(value) {
+        if (!Number.isFinite(value)) return "";
+        if (value >= 1000) return `${formatNumber(value / 1000, value >= 10000 ? 0 : 1)} kW`;
+        return `${formatNumber(value, 0)} W`;
+      }
+      
+      function niceMaximum(value) {
+        if (!Number.isFinite(value) || value <= 0) return 1000;
+        const rough = value * 1.12;
+        const magnitude = 10 ** Math.floor(Math.log10(rough));
+        const normalized = rough / magnitude;
+        const step = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+        return step * magnitude;
+      }
+      
+      function pathFromPoints(points, xScale, yScale) {
+        if (!points.length) return "";
+        return points.map((point, index) => {
+          const command = index === 0 ? "M" : "L";
+          return `${command}${xScale(point.x.getTime()).toFixed(2)},${yScale(point.y).toFixed(2)}`;
+        }).join(" ");
+      }
+      
+      function nearestPoint(points, timestamp) {
+        if (!points.length) return null;
+        let nearest = points[0];
+        let distance = Math.abs(points[0].x.getTime() - timestamp);
+        for (let index = 1; index < points.length; index += 1) {
+          const nextDistance = Math.abs(points[index].x.getTime() - timestamp);
+          if (nextDistance < distance) {
+            nearest = points[index];
+            distance = nextDistance;
+          }
+        }
+        return nearest;
+      }
+      Object.assign(__exports, { asArray, finiteNumber, clamp, escapeHtml, startOfLocalDay, addDays, sameLocalDay, parseTimestamp, powerToWatts, energyToKwh, formatNumber, formatEnergy, formatPower, formatAxisPower, niceMaximum, pathFromPoints, nearestPoint });
+      return __exports;
+    },
+    "src/cards/zonneplan-price-card.js": (__require) => {
+      const __exports = {};
+      const { registerCard } = __require("src/components/card-registry.js");
+      const { DAY_EVENT, SYMBOLS } = __require("src/constants/zonneplan.js");
+      const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
+      const {
+        currentPoint,
+        dayKey,
+        escapeHtml,
+        formatDay,
+        formatTime,
+        localeFor,
+        minuteOfDay,
+        niceMaximum,
+        normalizePriceConfig,
+        priceCategory,
+        pricePoints,
+        tomorrowKey,
+      } = __require("src/utils/zonneplan.js");
+      class ZonneplanPriceCard extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: "open" });
+          this._hass = null;
+          this._config = null;
+          this._selectedDay = "today";
+          this._showBare = false;
+          this._renderQueued = false;
+          this._syncHandler = (event) => {
+            if (!this._config || event.detail?.syncId !== this._config.syncId) return;
+            if (event.detail.day === "today" || event.detail.day === "tomorrow") {
+              this._selectedDay = event.detail.day;
+              this.requestRender();
+            }
+          };
+        }
+      
+        setConfig(config) {
+          if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
+          this._config = normalizePriceConfig(config);
+          this._showBare = this._config.barePriceDefault;
+          this.requestRender();
+        }
+      
+        set hass(value) {
+          this._hass = value;
+          this.requestRender();
+        }
+      
+        getCardSize() { return 7; }
+      
+        connectedCallback() {
+          window.addEventListener(DAY_EVENT, this._syncHandler);
+          this.requestRender();
+        }
+      
+        disconnectedCallback() {
+          window.removeEventListener(DAY_EVENT, this._syncHandler);
+        }
+      
+        requestRender() {
+          if (this._renderQueued) return;
+          this._renderQueued = true;
+          requestAnimationFrame(() => {
+            this._renderQueued = false;
+            this.render();
+          });
+        }
+      
+        selectDay(day, tomorrowAvailable) {
+          if (day === "tomorrow" && !tomorrowAvailable) return;
+          this._selectedDay = day;
+          window.dispatchEvent(new CustomEvent(DAY_EVENT, {
+            detail: { syncId: this._config.syncId, day }
+          }));
+          this.requestRender();
+        }
+      
+        render() {
+          if (!this._config || !this._hass) return;
+          const c = this._config;
+          const entity = this._hass.states?.[c.entity];
+          const all = pricePoints(entity, c);
+          const now = new Date();
+          const today = dayKey(now, c.timeZone);
+          const tomorrow = tomorrowKey(now, c.timeZone);
+          const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
+          const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
+          const tomorrowAvailable = tomorrowPoints.length > 0;
+      
+          if (this._selectedDay === "tomorrow" && !tomorrowAvailable) {
+            this._selectedDay = "today";
+          }
+      
+          const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
+          const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
+          const locale = localeFor(this._hass, c.locale);
+          const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
+          const current = currentPoint(all, now);
+          const stateNumber = Number(entity?.state);
+          const currentValue = Number.isFinite(stateNumber) ? stateNumber : current?.price;
+          const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
+          const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
+          const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
+          const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+          const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
+          const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
+          const dayTitle = formatDay(dayDate, locale, c.timeZone);
+      
+          this.shadowRoot.innerHTML = `
+            <style>${BASE_STYLE}${this.priceStyle()}</style>
+            <ha-card>
+              <div class="shell">
+                <div class="header">
+                  <div class="identity">
+                    <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
+                    <div class="titles">
+                      <div class="title">${escapeHtml(c.title)}</div>
+                      <div class="subtitle">${escapeHtml(c.subtitle)}</div>
+                    </div>
+                  </div>
+                  ${this.daySelector(tomorrowAvailable)}
+                </div>
+      
+                <div class="stats">
+                  ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
+                  ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
+                  ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
+                </div>
+      
+                <div class="chart-top">
+                  <div>
+                    <div class="chart-heading">${escapeHtml(dayTitle)}</div>
+                    ${c.showLegend ? this.legend(c) : ""}
+                  </div>
+                  ${c.showBarePrice ? this.bareToggle() : ""}
+                </div>
+      
+                ${points.length ? this.priceChart(points, selectedKey, now, c) : this.emptyState(this._selectedDay)}
+      
+                ${minimum ? `
+                  <div class="cheapest">
+                    <div class="cheapest-icon" aria-hidden="true">${SYMBOLS.down}</div>
+                    <div class="cheapest-copy">
+                      <span>GOEDKOOPSTE KWARTIER</span>
+                      <strong>${escapeHtml(range(minimum))}</strong>
+                    </div>
+                    <div class="cheapest-price">${escapeHtml(fmt(minimum.price))}</div>
+                  </div>` : ""}
+              </div>
+            </ha-card>
+          `;
+      
+          this.bindPriceEvents(tomorrowAvailable);
+        }
+      
+        categoryLabel(category) {
+          return ({ cheap: "Goedkoop", normal: "Normaal", high: "Hoog", expensive: "Duur" })[category] || category;
+        }
+      
+        daySelector(tomorrowAvailable) {
+          const disabled = !tomorrowAvailable;
+          const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
+          return `
+            <div class="day-selector" role="group" aria-label="Selecteer dag">
+              <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
+              <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
+                data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
+                title="${escapeHtml(explanation)}">Morgen</button>
+            </div>`;
+        }
+      
+        statCard(label, value, detail, extraClass) {
+          return `
+            <div class="stat ${extraClass}">
+              <span>${escapeHtml(label)}</span>
+              <strong>${escapeHtml(value)}</strong>
+              <small>${escapeHtml(detail)}</small>
+            </div>`;
+        }
+      
+        legend(c) {
+          const entries = [
+            [c.colors.cheap, "Goedkoop"],
+            [c.colors.normal, "Normaal"],
+            [c.colors.high, "Hoog"],
+            [c.colors.expensive, "Duur"]
+          ];
+          return `<div class="legend">${entries.map(([color, label]) => `
+            <span><i style="background:${escapeHtml(color)}"></i>${label}</span>`).join("")}</div>`;
+        }
+      
+        bareToggle() {
+          return `
+            <label class="bare-toggle">
+              <span>Kale prijs</span>
+              <input type="checkbox" ${this._showBare ? "checked" : ""} aria-label="Toon kale prijs">
+              <i aria-hidden="true"></i>
+            </label>`;
+        }
+      
+        emptyState(day) {
+          const isTomorrow = day === "tomorrow";
+          return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
+        }
+      
+        priceChart(points, selectedKey, now, c) {
+          const width = 720;
+          const height = c.chartHeight;
+          const pad = { left: 48, right: 8, top: 18, bottom: 32 };
+          const plotW = width - pad.left - pad.right;
+          const plotH = height - pad.top - pad.bottom;
+          const values = points.flatMap((p) => [p.price, this._showBare && Number.isFinite(p.bare) ? p.bare : p.price]);
+          const rawMin = Math.min(0, ...values);
+          const rawMax = Math.max(...values, 0.01);
+          const yMax = niceMaximum(rawMax * 1.04);
+          const yMin = rawMin < 0 ? -niceMaximum(Math.abs(rawMin) * 1.08) : 0;
+          const ySpan = yMax - yMin || 1;
+          const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
+          const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
+          const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * .80);
+          const baseline = y(Math.max(0, yMin));
+      
+          const grid = Array.from({ length: 5 }, (_, index) => {
+            const value = yMin + ((4 - index) / 4) * ySpan;
+            const yy = pad.top + (index / 4) * plotH;
+            return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" />
+              <text class="axis-label" x="${pad.left - 10}" y="${yy + 4}" text-anchor="end">${value.toFixed(2)}</text>`;
+          }).join("");
+      
+          const bars = points.map((point) => {
+            const category = priceCategory(point.price, c.limits);
+            const color = c.colors[category];
+            const xx = x(point.start) + 1;
+            const yy = point.price >= 0 ? y(point.price) : baseline;
+            const hh = Math.max(1, Math.abs(y(point.price) - baseline));
+            const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
+            return `<rect x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+          }).join("");
+      
+          const barePoints = points.filter((p) => Number.isFinite(p.bare));
+          const barePath = this._showBare && barePoints.length > 1
+            ? `<path class="bare-line" stroke="${escapeHtml(c.colors.bare)}" d="${barePoints.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.bare).toFixed(2)}`).join(" ")}" />`
+            : "";
+      
+          const nowIsSelected = dayKey(now, c.timeZone) === selectedKey;
+          const nowX = x(now);
+          const nowLine = nowIsSelected
+            ? `<line class="now-line" x1="${nowX}" y1="${pad.top}" x2="${nowX}" y2="${pad.top + plotH}" /><text class="now-label" x="${nowX + 5}" y="${pad.top + 10}">NU</text>`
+            : "";
+      
+          const xTicks = [0, 6, 12, 18, 24].map((hour, index) => {
+            const xx = pad.left + (hour / 24) * plotW;
+            const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
+            return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
+          }).join("");
+      
+          return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
+        }
+      
+        bindPriceEvents(tomorrowAvailable) {
+          this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
+            button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
+          });
+          const toggle = this.shadowRoot.querySelector(".bare-toggle input");
+          toggle?.addEventListener("change", () => {
+            this._showBare = toggle.checked;
+            this.requestRender();
+          });
+        }
+      
+        priceStyle() {
+          return `
+            .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
+            .stat { min-width: 0; min-height: 113px; padding: 16px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
+            .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
+            .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; }
+            .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(18px, 3.5vw, 24px); line-height: 1; letter-spacing: -.03em; white-space: nowrap; }
+            .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+            .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
+            .legend span { display: inline-flex; align-items: center; gap: 6px; }
+            .legend i { width: 9px; height: 9px; border-radius: 3px; }
+            .bare-toggle { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 2px; color: var(--zp-muted); font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+            .bare-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+            .bare-toggle i { position: relative; width: 34px; height: 20px; border: 1px solid var(--zp-border); border-radius: 999px; background: rgba(148, 163, 184, .24); transition: .18s ease; }
+            .bare-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: .18s ease; }
+            .bare-toggle input:checked + i { background: color-mix(in srgb, var(--primary-color, #38bdf8) 40%, transparent); }
+            .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
+            .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
+            .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
+            .cheapest-copy { min-width: 0; }
+            .cheapest-copy span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+            .cheapest-copy strong { display: block; margin-top: 4px; font-size: 13px; }
+            .cheapest-price { font-size: 16px; font-weight: 800; white-space: nowrap; }
+            @media (max-width: 520px) {
+              .stats { gap: 7px; }
+              .stat { min-height: 104px; padding: 13px 11px; }
+              .stat strong { font-size: 18px; }
+              .stat small { font-size: 10px; }
+              .chart-top { align-items: flex-start; }
+              .cheapest { grid-template-columns: auto 1fr; }
+              .cheapest-price { grid-column: 2; }
+            }
+          `;
+        }
+      }
+      
+      registerCard({
+        type: "zonneplan-price-card",
+        element: ZonneplanPriceCard,
+        name: "Zonneplan Stroomprijzen",
+        description: "Kwartierprijzen van Zonneplan met Vandaag/Morgen-selectie.",
+      });
+      Object.assign(__exports, { ZonneplanPriceCard });
+      return __exports;
+    },
+    "src/constants/zonneplan.js": (__require) => {
+      const __exports = {};
+      const ZONNEPLAN_CARD_VERSION = "1.1.0";
+      const DEFAULT_TIME_ZONE = "Europe/Amsterdam";
+      const DAY_EVENT = "zonneplan-energy-card-day-change";
+      
+      const SYMBOLS = Object.freeze({
+        euro: "\u20ac",
+        bullet: "\u00b7",
+        dash: "\u2013",
+        down: "\u2193",
+        lightning: "\u26a1"
+      });
+      Object.assign(__exports, { ZONNEPLAN_CARD_VERSION, DEFAULT_TIME_ZONE, DAY_EVENT, SYMBOLS });
+      return __exports;
+    },
+    "src/styles/zonneplan-base-style.js": (__require) => {
+      const __exports = {};
+      const BASE_STYLE = `
+        :host {
+          display: block;
+          color: var(--primary-text-color, #f3f4f6);
+          font-family: var(--paper-font-body1_-_font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+          --zp-card-bg: var(--ha-card-background, var(--card-background-color, #111827));
+          --zp-panel: color-mix(in srgb, var(--secondary-background-color, #1f2937) 86%, transparent);
+          --zp-border: color-mix(in srgb, var(--divider-color, #64748b) 52%, transparent);
+          --zp-muted: var(--secondary-text-color, #9ca3af);
+          --zp-grid: color-mix(in srgb, var(--divider-color, #64748b) 42%, transparent);
+        }
+        * { box-sizing: border-box; }
+        ha-card {
+          display: block;
+          overflow: hidden;
+          border: 1px solid var(--zp-border);
+          border-radius: var(--ha-card-border-radius, 24px);
+          background: var(--zp-card-bg);
+          color: var(--primary-text-color, #f3f4f6);
+          box-shadow: var(--ha-card-box-shadow, none);
+        }
+        button { font: inherit; }
+        .shell { padding: 22px; }
+        .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+        .identity { display: flex; align-items: center; min-width: 0; gap: 13px; }
+        .icon {
+          width: 43px; height: 43px; flex: 0 0 43px; border-radius: 14px;
+          display: grid; place-items: center; font-size: 23px; line-height: 1;
+          color: #fde047; background: rgba(250, 204, 21, .20);
+        }
+        .titles { min-width: 0; }
+        .title { font-size: 18px; line-height: 1.2; font-weight: 760; letter-spacing: -.02em; }
+        .subtitle { margin-top: 5px; color: var(--zp-muted); font-size: 13px; line-height: 1.3; }
+        .day-selector {
+          display: inline-grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 4px;
+          border: 1px solid var(--zp-border); border-radius: 13px;
+          background: var(--zp-panel); flex: 0 0 auto;
+        }
+        .day-button {
+          min-width: 70px; min-height: 34px; padding: 7px 12px; border: 0; border-radius: 9px;
+          color: var(--zp-muted); background: transparent; cursor: pointer; font-weight: 700;
+          transition: color .16s ease, background .16s ease, opacity .16s ease;
+        }
+        .day-button.selected { color: var(--primary-text-color, #fff); background: rgba(148, 163, 184, .20); }
+        .day-button:focus-visible { outline: 2px solid var(--primary-color, #38bdf8); outline-offset: 2px; }
+        .day-button:disabled, .day-button.unavailable {
+          color: var(--disabled-text-color, #667085); background: transparent; opacity: .40;
+          cursor: not-allowed; filter: grayscale(1);
+        }
+        .day-button:disabled::after { content: ""; }
+        .chart-heading { margin: 23px 0 7px; font-size: 14px; font-weight: 760; text-transform: capitalize; }
+        .empty {
+          min-height: 210px; display: grid; place-items: center; text-align: center;
+          border-top: 1px solid var(--zp-grid); color: var(--zp-muted); padding: 32px;
+        }
+        .empty strong { display: block; margin-bottom: 7px; color: var(--primary-text-color, #f3f4f6); }
+        .chart-wrap { position: relative; width: 100%; }
+        svg { display: block; width: 100%; overflow: visible; }
+        .axis-label { fill: var(--zp-muted); font-size: 11px; }
+        .now-label { fill: var(--secondary-text-color, #cbd5e1); font-size: 10px; font-weight: 750; }
+        .grid-line { stroke: var(--zp-grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+        .now-line { stroke: var(--secondary-text-color, #94a3b8); stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+        .bare-line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+        @media (max-width: 520px) {
+          .shell { padding: 18px 16px; }
+          .header { align-items: flex-start; }
+          .title { font-size: 17px; }
+          .day-button { min-width: 63px; padding-inline: 9px; }
+        }
+      `;
+      Object.assign(__exports, { BASE_STYLE });
+      return __exports;
+    },
+    "src/utils/zonneplan.js": (__require) => {
+      const __exports = {};
+      const { DEFAULT_TIME_ZONE, SYMBOLS } = __require("src/constants/zonneplan.js");
+      function boolValue(value, fallback) {
+        if (value === undefined || value === null) return fallback;
+        if (typeof value === "boolean") return value;
+        if (typeof value === "string") return !["false", "off", "no", "0"].includes(value.toLowerCase());
+        return Boolean(value);
+      }
+      
+      function numValue(value, fallback) {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : fallback;
+      }
+      
+      function getPath(source, path) {
+        if (!source || !path) return undefined;
+        return String(path).split(".").reduce((value, key) => value == null ? undefined : value[key], source);
+      }
+      
+      function safeDate(value) {
+        if (value instanceof Date) return Number.isFinite(value.getTime()) ? value : null;
+        if (typeof value !== "string" && typeof value !== "number") return null;
+        const result = new Date(value);
+        return Number.isFinite(result.getTime()) ? result : null;
+      }
+      
+      function localeFor(hass, configured) {
+        return configured || hass?.locale?.language || navigator.language || "nl-NL";
+      }
+      
+      function partsInZone(date, timeZone) {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23"
+        }).formatToParts(date);
+        const values = {};
+        for (const part of parts) {
+          if (part.type !== "literal") values[part.type] = part.value;
+        }
+        return values;
+      }
+      
+      function dayKey(date, timeZone) {
+        const p = partsInZone(date, timeZone);
+        return `${p.year}-${p.month}-${p.day}`;
+      }
+      
+      function tomorrowKey(now, timeZone) {
+        const p = partsInZone(now, timeZone);
+        const noonUtc = new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day) + 1, 12, 0, 0));
+        return noonUtc.toISOString().slice(0, 10);
+      }
+      
+      function minuteOfDay(date, timeZone) {
+        const p = partsInZone(date, timeZone);
+        return Number(p.hour) * 60 + Number(p.minute);
+      }
+      
+      function formatTime(date, locale, timeZone) {
+        return new Intl.DateTimeFormat(locale, {
+          timeZone,
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        }).format(date);
+      }
+      
+      function formatDay(date, locale, timeZone) {
+        return new Intl.DateTimeFormat(locale, {
+          timeZone,
+          weekday: "long",
+          day: "numeric",
+          month: "long"
+        }).format(date);
+      }
+      
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+      
+      function normalizePriceConfig(config) {
+        return {
+          entity: config.entity,
+          title: config.title || "Stroomprijzen",
+          subtitle: config.subtitle || `Zonneplan ${SYMBOLS.bullet} per kwartier`,
+          locale: config.locale,
+          timeZone: config.time_zone || DEFAULT_TIME_ZONE,
+          decimals: Math.max(0, Math.min(6, Math.trunc(numValue(config.decimals, 3)))),
+          chartHeight: Math.max(180, numValue(config.chart_height, 255)),
+          showLegend: boolValue(config.show_legend, true),
+          showBarePrice: boolValue(config.show_bare_price, true),
+          barePriceDefault: boolValue(config.bare_price_default, false),
+          syncId: config.sync_id || "zonneplan-energy",
+          forecastAttribute: config.forecast_attribute || "forecast",
+          startPath: config.start_path || "start_date",
+          endPath: config.end_path || "end_date",
+          includedPath: config.included_price_path || "price_tax_included.amount",
+          barePath: config.bare_price_path || "price_tax_excluded.amount",
+          amountDivisor: numValue(config.amount_divisor, 10000000),
+          intervalMinutes: Math.max(1, numValue(config.interval_minutes, 15)),
+          limits: {
+            cheap: numValue(config.price_limits?.cheap_below, 0.28),
+            normal: numValue(config.price_limits?.normal_below, 0.38),
+            high: numValue(config.price_limits?.high_below, 0.42)
+          },
+          colors: {
+            cheap: config.colors?.cheap || "#22c55e",
+            normal: config.colors?.normal || "#facc15",
+            high: config.colors?.high || "#fb923c",
+            expensive: config.colors?.expensive || "#f43f5e",
+            bare: config.colors?.bare || "#e5e7eb"
+          }
+        };
+      }
+      
+      function normalizeSustainabilityConfig(config) {
+        return {
+          entity: config.entity,
+          title: config.title || "Duurzaamheid",
+          subtitle: config.subtitle || "Verwachte duurzame energiemix",
+          locale: config.locale,
+          timeZone: config.time_zone || DEFAULT_TIME_ZONE,
+          chartHeight: Math.max(140, numValue(config.chart_height, 170)),
+          fillOpacity: Math.max(0, Math.min(1, numValue(config.fill_opacity, 0.16))),
+          showDaySelector: boolValue(config.show_day_selector, false),
+          syncId: config.sync_id || "zonneplan-energy",
+          forecastAttribute: config.forecast_attribute || "forecast",
+          startPath: config.start_path || "start_date",
+          endPath: config.end_path || "end_date",
+          sustainabilityPath: config.sustainability_path || "sustainability_score.permille",
+          sustainabilityDivisor: numValue(config.sustainability_divisor, 10),
+          intervalMinutes: Math.max(1, numValue(config.interval_minutes, 15)),
+          color: config.colors?.sustainability || "#22d3ee"
+        };
+      }
+      
+      function pricePoints(entity, config) {
+        const forecast = entity?.attributes?.[config.forecastAttribute];
+        if (!Array.isArray(forecast)) return [];
+        return forecast.map((item) => {
+          const start = safeDate(getPath(item, config.startPath));
+          const explicitEnd = safeDate(getPath(item, config.endPath));
+          const priceRaw = Number(getPath(item, config.includedPath));
+          const bareRaw = Number(getPath(item, config.barePath));
+          if (!start || !Number.isFinite(priceRaw) || !config.amountDivisor) return null;
+          return {
+            start,
+            end: explicitEnd || new Date(start.getTime() + config.intervalMinutes * 60000),
+            price: priceRaw / config.amountDivisor,
+            bare: Number.isFinite(bareRaw) ? bareRaw / config.amountDivisor : null,
+            source: item
+          };
+        }).filter(Boolean).sort((a, b) => a.start - b.start);
+      }
+      
+      function sustainabilityPoints(entity, config) {
+        const forecast = entity?.attributes?.[config.forecastAttribute];
+        if (!Array.isArray(forecast)) return [];
+        return forecast.map((item) => {
+          const start = safeDate(getPath(item, config.startPath));
+          const scoreRaw = Number(getPath(item, config.sustainabilityPath));
+          if (!start || !Number.isFinite(scoreRaw) || !config.sustainabilityDivisor) return null;
+          const score = scoreRaw / config.sustainabilityDivisor;
+          if (!Number.isFinite(score) || score < 0 || score > 100) return null;
+          return { start, score, source: item };
+        }).filter(Boolean).sort((a, b) => a.start - b.start);
+      }
+      
+      function forecastHasDay(entity, forecastAttribute, startPath, key, timeZone) {
+        const forecast = entity?.attributes?.[forecastAttribute];
+        if (!Array.isArray(forecast)) return false;
+        return forecast.some((item) => {
+          const start = safeDate(getPath(item, startPath));
+          return start && dayKey(start, timeZone) === key;
+        });
+      }
+      
+      function priceCategory(value, limits) {
+        if (value < limits.cheap) return "cheap";
+        if (value < limits.normal) return "normal";
+        if (value < limits.high) return "high";
+        return "expensive";
+      }
+      
+      function niceMaximum(value) {
+        if (!(value > 0)) return 1;
+        const rough = value / 4;
+        const power = 10 ** Math.floor(Math.log10(rough));
+        const scaled = rough / power;
+        const step = (scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 2.5 ? 2.5 : scaled <= 5 ? 5 : 10) * power;
+        return Math.ceil(value / step) * step;
+      }
+      
+      function currentPoint(points, now) {
+        return points.find((point) => point.start <= now && now < point.end) || null;
+      }
+      Object.assign(__exports, { boolValue, numValue, getPath, safeDate, localeFor, partsInZone, dayKey, tomorrowKey, minuteOfDay, formatTime, formatDay, escapeHtml, normalizePriceConfig, normalizeSustainabilityConfig, pricePoints, sustainabilityPoints, forecastHasDay, priceCategory, niceMaximum, currentPoint });
+      return __exports;
+    },
+    "src/cards/zonneplan-sustainability-card.js": (__require) => {
+      const __exports = {};
+      const { registerCard } = __require("src/components/card-registry.js");
+      const { DAY_EVENT } = __require("src/constants/zonneplan.js");
+      const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
+      const {
+        dayKey,
+        escapeHtml,
+        forecastHasDay,
+        formatDay,
+        localeFor,
+        minuteOfDay,
+        normalizeSustainabilityConfig,
+        sustainabilityPoints,
+        tomorrowKey,
+      } = __require("src/utils/zonneplan.js");
+      class ZonneplanSustainabilityCard extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: "open" });
+          this._hass = null;
+          this._config = null;
+          this._selectedDay = "today";
+          this._renderQueued = false;
+          this._syncHandler = (event) => {
+            if (!this._config || event.detail?.syncId !== this._config.syncId) return;
+            this._selectedDay = event.detail.day === "tomorrow" ? "tomorrow" : "today";
+            this.requestRender();
+          };
+        }
+      
+        setConfig(config) {
+          if (!config?.entity) throw new Error("Zonneplan sustainability card: 'entity' is required.");
+          this._config = normalizeSustainabilityConfig(config);
+          this.requestRender();
+        }
+      
+        set hass(value) {
+          this._hass = value;
+          this.requestRender();
+        }
+      
+        getCardSize() { return 4; }
+      
+        connectedCallback() {
+          window.addEventListener(DAY_EVENT, this._syncHandler);
+          this.requestRender();
+        }
+      
+        disconnectedCallback() {
+          window.removeEventListener(DAY_EVENT, this._syncHandler);
+        }
+      
+        requestRender() {
+          if (this._renderQueued) return;
+          this._renderQueued = true;
+          requestAnimationFrame(() => {
+            this._renderQueued = false;
+            this.render();
+          });
+        }
+      
+        selectDay(day, tomorrowAvailable) {
+          if (day === "tomorrow" && !tomorrowAvailable) return;
+          this._selectedDay = day;
+          window.dispatchEvent(new CustomEvent(DAY_EVENT, {
+            detail: { syncId: this._config.syncId, day }
+          }));
+          this.requestRender();
+        }
+      
+        render() {
+          if (!this._config || !this._hass) return;
+          const c = this._config;
+          const entity = this._hass.states?.[c.entity];
+          const all = sustainabilityPoints(entity, c);
+          const now = new Date();
+          const today = dayKey(now, c.timeZone);
+          const tomorrow = tomorrowKey(now, c.timeZone);
+          const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
+          const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
+          const tomorrowAvailable = forecastHasDay(
+            entity,
+            c.forecastAttribute,
+            c.startPath,
+            tomorrow,
+            c.timeZone
+          );
+          if (this._selectedDay === "tomorrow" && !tomorrowAvailable) this._selectedDay = "today";
+          const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
+          const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
+          const locale = localeFor(this._hass, c.locale);
+          const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
+          const average = points.length ? points.reduce((sum, p) => sum + p.score, 0) / points.length : null;
+          const peak = points.length ? Math.max(...points.map((p) => p.score)) : null;
+      
+          this.shadowRoot.innerHTML = `
+            <style>${BASE_STYLE}${this.sustainabilityStyle()}</style>
+            <ha-card>
+              <div class="shell">
+                <div class="header">
+                  <div class="identity">
+                    <div class="icon sustainability-icon" aria-hidden="true">%</div>
+                    <div class="titles">
+                      <div class="title">${escapeHtml(c.title)}</div>
+                      <div class="subtitle">${escapeHtml(c.subtitle)}</div>
+                    </div>
+                  </div>
+                  ${c.showDaySelector ? this.daySelector(tomorrowAvailable) : `<div class="summary"><strong>${average == null ? "--" : `${average.toFixed(0)}%`}</strong><span>gemiddeld</span></div>`}
+                </div>
+                <div class="sustainability-meta">
+                  <div class="chart-heading">${escapeHtml(formatDay(dayDate, locale, c.timeZone))}</div>
+                  <span>Piek: ${peak == null ? "--" : `${peak.toFixed(0)}%`}</span>
+                </div>
+                ${points.length ? this.sustainabilityChart(points, c) : `<div class="empty"><div><strong>Geen duurzaamheidsgegevens</strong>De score verschijnt zodra Zonneplan data publiceert.</div></div>`}
+              </div>
+            </ha-card>`;
+      
+          this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
+            button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
+          });
+        }
+      
+        daySelector(tomorrowAvailable) {
+          const disabled = !tomorrowAvailable;
+          return `
+            <div class="day-selector" role="group" aria-label="Selecteer dag">
+              <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
+              <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}" data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""} title="${disabled ? "Morgendata is nog niet beschikbaar" : "Toon morgen"}">Morgen</button>
+            </div>`;
+        }
+      
+        sustainabilityChart(points, c) {
+          const width = 720;
+          const height = c.chartHeight;
+          const pad = { left: 43, right: 8, top: 12, bottom: 30 };
+          const plotW = width - pad.left - pad.right;
+          const plotH = height - pad.top - pad.bottom;
+          const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
+          const y = (value) => pad.top + (1 - value / 100) * plotH;
+          const line = points.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.score).toFixed(2)}`).join(" ");
+          const firstX = x(points[0].start).toFixed(2);
+          const lastX = x(points.at(-1).start).toFixed(2);
+          const baseY = (pad.top + plotH).toFixed(2);
+          const area = `${line} L${lastX},${baseY} L${firstX},${baseY} Z`;
+          const grid = [100, 75, 50, 25, 0].map((value) => {
+            const yy = y(value);
+            return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}"/><text class="axis-label" x="${pad.left - 8}" y="${yy + 4}" text-anchor="end">${value}%</text>`;
+          }).join("");
+          const ticks = [0, 6, 12, 18, 24].map((hour, index) => {
+            const xx = pad.left + hour / 24 * plotW;
+            const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
+            return `<text class="axis-label" x="${xx}" y="${height - 7}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
+          }).join("");
+          return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Duurzaamheid per kwartier">${grid}<path d="${area}" fill="${escapeHtml(c.color)}" fill-opacity="${c.fillOpacity}"/><path d="${line}" fill="none" stroke="${escapeHtml(c.color)}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>${ticks}</svg></div>`;
+        }
+      
+        sustainabilityStyle() {
+          return `
+            .sustainability-icon { color: #67e8f9; background: rgba(34, 211, 238, .15); font-size: 17px; font-weight: 850; }
+            .summary { text-align: right; }
+            .summary strong { display: block; font-size: 22px; line-height: 1; }
+            .summary span { display: block; margin-top: 5px; color: var(--zp-muted); font-size: 11px; }
+            .sustainability-meta { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+            .sustainability-meta > span { padding-bottom: 7px; color: var(--zp-muted); font-size: 11px; }
+          `;
+        }
+      }
+      
+      registerCard({
+        type: "zonneplan-sustainability-card",
+        element: ZonneplanSustainabilityCard,
+        name: "Zonneplan Duurzaamheid",
+        description: "Duurzaamheidsscore van de Zonneplan-forecast.",
+      });
+      Object.assign(__exports, { ZonneplanSustainabilityCard });
+      return __exports;
+    }
+  };
+  const __cache = new Map();
+  const __require = (id) => {
+    if (__cache.has(id)) return __cache.get(id);
+    const factory = __modules[id];
+    if (!factory) throw new Error(`Unknown bundled module: ${id}`);
+    const exports = factory(__require);
+    __cache.set(id, exports);
+    return exports;
+  };
+  __require("src/index.js");
+})();
