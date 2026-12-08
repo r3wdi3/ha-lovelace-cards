@@ -105,7 +105,7 @@ function aggregateHistory(efficiencySamples, powerSamples, start, end, minutes, 
     const efficiencyRaw = timeWeightedAverage(efficiencySamples, from, bucketEnd);
     const power = timeWeightedAverage(powerSamples, from, bucketEnd);
     const active = Number.isFinite(power) && Math.abs(power) >= threshold;
-    const efficiency = Number.isFinite(efficiencyRaw) ? (active ? clamp(efficiencyRaw, 0, 100) : null) : null;
+    const efficiency = Number.isFinite(efficiencyRaw) ? (active ? clamp(efficiencyRaw, 0, 100) : 0) : null;
     buckets.push({ start: from, end: bucketEnd, efficiency, power, active });
   }
   return buckets;
@@ -232,7 +232,7 @@ class VictronEfficiencyCard extends HTMLElement {
     const energy = powers.reduce((sum, bucket) => sum + Math.abs(bucket.power) * ((bucket.end - bucket.start) / 3600000) / 1000, 0);
     const efficiencyState = finite(this._hass?.states?.[this._config.efficiency_entity]?.state);
     const powerState = finite(this._hass?.states?.[this._config.power_entity]?.state);
-    const currentEfficiency = powerState != null && Math.abs(powerState) < threshold ? null : efficiencyState;
+    const currentEfficiency = powerState != null && Math.abs(powerState) < threshold ? 0 : efficiencyState;
     return { activeAverage, peak, energy, currentEfficiency, currentPower: powerState };
   }
 
