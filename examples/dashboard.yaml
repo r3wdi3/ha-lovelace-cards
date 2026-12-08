@@ -1,0 +1,33 @@
+# Vervang de voorbeeldsensor bij de Zonneplan-kaarten door jouw eigen entity_id.
+# De Opwek-configuratie gebruikt de sensoren uit de bestaande kaart.
+
+type: vertical-stack
+cards:
+  - type: custom:zonneplan-price-card
+    title: Stroomprijzen
+    entity: sensor.jouw_zonneplan_sensor
+    time_zone: Europe/Amsterdam
+    show_bare_price: true
+    price_limits:
+      cheap_below: 0.28
+      normal_below: 0.38
+      high_below: 0.42
+
+  - type: custom:zonneplan-sustainability-card
+    title: Duurzaamheid
+    entity: sensor.jouw_zonneplan_sensor
+    time_zone: Europe/Amsterdam
+    sync_id: zonneplan-energy
+
+  - type: custom:opwek-forecast-card
+    title: Opwek & voorspelling
+    actual_entity: sensor.huawei_sun2000_power_total
+    daily_energy_entity: sensor.huawei_pv_opbrengst_vandaag
+    forecast_today_entities:
+      - sensor.solar_forecast_voorkant_energy_production_today
+      - sensor.solar_forecast_zijkant_energy_production_today
+    forecast_tomorrow_entities:
+      - sensor.solar_forecast_voorkant_energy_production_tomorrow
+      - sensor.solar_forecast_zijkant_energy_production_tomorrow
+    refresh_interval: 600
+    resample_minutes: 30
