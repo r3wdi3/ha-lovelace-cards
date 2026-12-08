@@ -929,7 +929,7 @@
 (() => {
   "use strict";
 
-  const VERSION = "1.1.0";
+  const VERSION = "1.2.0";
   const DEFAULT_TIME_ZONE = "Europe/Amsterdam";
   const DAY_EVENT = "zonneplan-energy-card-day-change";
 
@@ -1225,10 +1225,12 @@
       this._config = null;
       this._selectedDay = "today";
       this._showBare = false;
+      this._selectedStart = null;
       this._renderQueued = false;
       this._syncHandler = (event) => {
         if (!this._config || event.detail?.syncId !== this._config.syncId) return;
         if (event.detail.day === "today" || event.detail.day === "tomorrow") {
+          if (this._selectedDay !== event.detail.day) this._selectedStart = null;
           this._selectedDay = event.detail.day;
           this.requestRender();
         }
@@ -1239,6 +1241,7 @@
       if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
       this._config = normalizePriceConfig(config);
       this._showBare = this._config.barePriceDefault;
+      this._selectedStart = null;
       this.requestRender();
     }
 
@@ -1269,6 +1272,7 @@
 
     selectDay(day, tomorrowAvailable) {
       if (day === "tomorrow" && !tomorrowAvailable) return;
+      if (this._selectedDay !== day) this._selectedStart = null;
       this._selectedDay = day;
       window.dispatchEvent(new CustomEvent(DAY_EVENT, {
         detail: { syncId: this._config.syncId, day }
@@ -1301,8 +1305,10 @@
       const currentValue = Number.isFinite(stateNumber) ? stateNumber : current?.price;
       const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
       const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
+      const selected = points.find((point) => point.start.getTime() === this._selectedStart) || null;
       const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
       const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+      const fmtAmount = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}` : "--";
       const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
       const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
       const dayTitle = formatDay(dayDate, locale, c.timeZone);
@@ -1323,9 +1329,9 @@
             </div>
 
             <div class="stats">
-              ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
-              ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
-              ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
+              ${this.statCard("ACTUEEL", fmtAmount(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current", Number.isFinite(currentValue) ? "/kWh" : "")}
+              ${this.statCard("LAAGSTE", fmtAmount(minimum?.price), range(minimum), "", minimum ? "/kWh" : "")}
+              ${this.statCard("HOOGSTE", fmtAmount(maximum?.price), range(maximum), "", maximum ? "/kWh" : "")}
             </div>
 
             <div class="chart-top">
@@ -1336,7 +1342,8 @@
               ${c.showBarePrice ? this.bareToggle() : ""}
             </div>
 
-            ${points.length ? this.priceChart(points, selectedKey, now, c) : this.emptyState(this._selectedDay)}
+            ${points.length ? this.priceChart(points, selectedKey, now, c, selected) : this.emptyState(this._selectedDay)}
+            ${selected ? this.selectionPanel(selected, points, c, locale) : ""}
 
             ${minimum ? `
               <div class="cheapest">
@@ -1370,11 +1377,11 @@
         </div>`;
     }
 
-    statCard(label, value, detail, extraClass) {
+    statCard(label, value, detail, extraClass, unit = "") {
       return `
         <div class="stat ${extraClass}">
           <span>${escapeHtml(label)}</span>
-          <strong>${escapeHtml(value)}</strong>
+          <strong><span class="stat-amount">${escapeHtml(value)}</span>${unit ? `<span class="stat-unit">${escapeHtml(unit)}</span>` : ""}</strong>
           <small>${escapeHtml(detail)}</small>
         </div>`;
     }
@@ -1404,7 +1411,74 @@
       return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
     }
 
-    priceChart(points, selectedKey, now, c) {
+    selectPricePoint(startMs) {
+      const parsed = Number(startMs);
+      if (!Number.isFinite(parsed)) return;
+      this._selectedStart = parsed;
+      this.requestRender();
+    }
+
+    qualifyingPeriods(points, threshold, selectedStart) {
+      const toleranceMs = 60000;
+      const periods = [];
+      for (const point of points) {
+        if (point.price > threshold + Number.EPSILON) continue;
+        const previous = periods[periods.length - 1];
+        if (!previous || point.start.getTime() - previous.end.getTime() > toleranceMs) {
+          periods.push({
+            start: point.start,
+            end: point.end,
+            containsSelected: point.start.getTime() === selectedStart
+          });
+        } else {
+          previous.end = point.end;
+          previous.containsSelected ||= point.start.getTime() === selectedStart;
+        }
+      }
+      return periods;
+    }
+
+    durationLabel(start, end) {
+      const minutes = Math.max(0, Math.round((end.getTime() - start.getTime()) / 60000));
+      const hours = Math.floor(minutes / 60);
+      const remainder = minutes % 60;
+      if (!hours) return `${minutes} min`;
+      if (!remainder) return `${hours} uur`;
+      return `${hours}u ${remainder}m`;
+    }
+
+    selectionPanel(selected, points, c, locale) {
+      const threshold = selected.price;
+      const periods = this.qualifyingPeriods(points, threshold, selected.start.getTime());
+      const timeRange = `${formatTime(selected.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(selected.end, locale, c.timeZone)}`;
+      const amount = `${SYMBOLS.euro}${selected.price.toFixed(c.decimals)}/kWh`;
+      const bare = Number.isFinite(selected.bare)
+        ? `<span><b>Kaal</b>${SYMBOLS.euro}${selected.bare.toFixed(c.decimals)}/kWh</span>`
+        : "";
+      const periodMarkup = periods.map((period) => {
+        const range = `${formatTime(period.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(period.end, locale, c.timeZone)}`;
+        return `<span class="period ${period.containsSelected ? "selected" : ""}"><b>${escapeHtml(range)}</b>${escapeHtml(this.durationLabel(period.start, period.end))}</span>`;
+      }).join("");
+
+      return `
+        <section class="selection-panel" aria-live="polite">
+          <div class="selection-summary">
+            <div>
+              <span class="selection-label">GESELECTEERD KWARTIER</span>
+              <strong>${escapeHtml(timeRange)}</strong>
+            </div>
+            <div class="selection-values">
+              <span><b>All-in</b>${escapeHtml(amount)}</span>
+              ${bare}
+            </div>
+          </div>
+          <div class="selection-explanation">Gearceerd: alle kwartieren van ${escapeHtml(amount)} of goedkoper.</div>
+          <div class="period-heading">Aaneengesloten goedkope periodes <span>${periods.length}</span></div>
+          <div class="period-list">${periodMarkup}</div>
+        </section>`;
+    }
+
+    priceChart(points, selectedKey, now, c, selected) {
       const width = 720;
       const height = c.chartHeight;
       const pad = { left: 48, right: 8, top: 18, bottom: 32 };
@@ -1419,7 +1493,11 @@
       const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
       const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
       const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * .80);
+      const hitWidth = Math.max(4, (c.intervalMinutes / 1440) * plotW);
       const baseline = y(Math.max(0, yMin));
+      const selectedStart = selected?.start.getTime();
+      const threshold = selected?.price;
+      const hatchId = `price-hatch-${selectedKey.replaceAll("-", "")}`;
 
       const grid = Array.from({ length: 5 }, (_, index) => {
         const value = yMin + ((4 - index) / 4) * ySpan;
@@ -1435,7 +1513,19 @@
         const yy = point.price >= 0 ? y(point.price) : baseline;
         const hh = Math.max(1, Math.abs(y(point.price) - baseline));
         const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
-        return `<rect x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+        const qualifies = selected && point.price <= threshold + Number.EPSILON;
+        const isSelected = point.start.getTime() === selectedStart;
+        return `<g class="price-bar ${qualifies ? "qualifies" : ""} ${isSelected ? "selected" : ""}" opacity="${selected && !qualifies ? ".26" : "1"}">
+          <rect x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>
+          ${qualifies ? `<rect class="hatch" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="url(#${hatchId})"/>` : ""}
+          ${isSelected ? `<rect class="selection-outline" x="${(xx - 1.4).toFixed(2)}" y="${(yy - 1.4).toFixed(2)}" width="${(intervalWidth + 2.8).toFixed(2)}" height="${(hh + 2.8).toFixed(2)}" rx="2.5"/>` : ""}
+        </g>`;
+      }).join("");
+
+      const hitAreas = points.map((point) => {
+        const xx = x(point.start);
+        const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
+        return `<rect class="price-hit" x="${xx.toFixed(2)}" y="${pad.top}" width="${hitWidth.toFixed(2)}" height="${plotH}" data-price-start="${point.start.getTime()}" role="button" tabindex="0" aria-label="Selecteer ${escapeHtml(tip)}"><title>${escapeHtml(tip)}</title></rect>`;
       }).join("");
 
       const barePoints = points.filter((p) => Number.isFinite(p.bare));
@@ -1455,7 +1545,9 @@
         return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
       }).join("");
 
-      return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
+      const hatch = selected ? `<defs><pattern id="${hatchId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,.78)" stroke-width="2"/></pattern></defs>` : "";
+
+      return `<div class="chart-wrap"><svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}. Klik of tik op een kwartier voor details.">${hatch}${grid}${bars}${barePath}${nowLine}${xTicks}${hitAreas}</svg></div>`;
     }
 
     bindPriceEvents(tomorrowAvailable) {
@@ -1467,16 +1559,45 @@
         this._showBare = toggle.checked;
         this.requestRender();
       });
+      this.shadowRoot.querySelectorAll("[data-price-start]").forEach((hitArea) => {
+        hitArea.addEventListener("click", () => this.selectPricePoint(hitArea.dataset.priceStart));
+        hitArea.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          this.selectPricePoint(hitArea.dataset.priceStart);
+        });
+      });
     }
 
     priceStyle() {
       return `
         .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
-        .stat { min-width: 0; min-height: 113px; padding: 16px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
+        .stat { min-width: 0; min-height: 113px; padding: 16px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); container-type: inline-size; }
         .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
         .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; }
-        .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(18px, 3.5vw, 24px); line-height: 1; letter-spacing: -.03em; white-space: nowrap; }
+        .stat strong { display: flex; align-items: baseline; min-width: 0; margin: 13px 0 10px; font-size: 20px; font-size: clamp(16px, 20cqw, 24px); line-height: 1; letter-spacing: -.03em; white-space: nowrap; }
+        .stat-amount { min-width: 0; }
+        .stat-unit { margin-left: 3px; color: var(--zp-muted); font-size: .46em; font-weight: 700; letter-spacing: 0; }
         .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .price-hit { fill: transparent; cursor: pointer; touch-action: manipulation; }
+        .price-hit:focus-visible { fill: color-mix(in srgb, var(--primary-color, #38bdf8) 12%, transparent); stroke: var(--primary-color, #38bdf8); stroke-width: 1.5; vector-effect: non-scaling-stroke; outline: none; }
+        .price-bar { transition: opacity .16s ease; }
+        .price-bar .hatch { pointer-events: none; }
+        .selection-outline { fill: none; stroke: var(--primary-text-color, #fff); stroke-width: 2.5; vector-effect: non-scaling-stroke; pointer-events: none; }
+        .selection-panel { margin-top: 12px; padding: 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 44%, var(--zp-border)); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 8%, var(--zp-panel)); }
+        .selection-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+        .selection-label { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+        .selection-summary strong { display: block; margin-top: 4px; font-size: 15px; }
+        .selection-values { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px 14px; }
+        .selection-values span { display: grid; gap: 2px; text-align: right; font-size: 13px; font-weight: 750; white-space: nowrap; }
+        .selection-values b { color: var(--zp-muted); font-size: 9px; letter-spacing: .04em; text-transform: uppercase; }
+        .selection-explanation { margin-top: 11px; color: var(--zp-muted); font-size: 11px; }
+        .period-heading { display: flex; align-items: center; gap: 7px; margin-top: 14px; font-size: 11px; font-weight: 800; }
+        .period-heading span { min-width: 20px; padding: 2px 6px; border-radius: 999px; text-align: center; color: var(--zp-muted); background: rgba(148, 163, 184, .16); }
+        .period-list { display: flex; gap: 7px; margin-top: 8px; padding-bottom: 3px; overflow-x: auto; scrollbar-width: thin; }
+        .period { display: grid; flex: 0 0 auto; gap: 3px; min-width: 104px; padding: 8px 10px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); font-size: 10px; background: color-mix(in srgb, var(--zp-panel) 88%, transparent); }
+        .period b { color: var(--primary-text-color, #f3f4f6); font-size: 11px; }
+        .period.selected { border-color: color-mix(in srgb, var(--primary-color, #38bdf8) 70%, transparent); background: color-mix(in srgb, var(--primary-color, #38bdf8) 15%, var(--zp-panel)); }
         .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
         .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
         .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -1496,9 +1617,11 @@
         @media (max-width: 520px) {
           .stats { gap: 7px; }
           .stat { min-height: 104px; padding: 13px 11px; }
-          .stat strong { font-size: 18px; }
+          .stat strong { font-size: 16px; font-size: clamp(15px, 20cqw, 18px); }
           .stat small { font-size: 10px; }
           .chart-top { align-items: flex-start; }
+          .selection-summary { align-items: flex-start; }
+          .selection-values { display: grid; gap: 6px; }
           .cheapest { grid-template-columns: auto 1fr; }
           .cheapest-price { grid-column: 2; }
         }
