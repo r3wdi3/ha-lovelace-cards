@@ -1,12 +1,14 @@
 {
   "name": "home-assistant-energy-cards",
-  "version": "1.2.0",
+  "version": "1.3.1",
   "private": true,
   "type": "module",
-  "description": "Modular source for Ruud's Home Assistant energy cards, bundled for HACS.",
+  "description": "Modular Home Assistant Lovelace energy cards",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "npm run build && node scripts/verify.mjs",
-    "check": "node --check src/index.js && node scripts/verify-source.mjs"
+    "test": "npm run build && node scripts/verify.mjs"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
