@@ -33,6 +33,7 @@ class ZonneplanPriceCard extends HTMLElement {
     this._config = null;
     this._selectedDay = "today";
     this._selectedQuarterKey = null;
+    this._onlyLaterWindows = false;
     this._showBare = false;
     this._renderQueued = false;
     this._syncHandler = (event) => {
@@ -50,6 +51,7 @@ class ZonneplanPriceCard extends HTMLElement {
     this._config = normalizePriceConfig(config);
     this._showBare = this._config.barePriceDefault;
     this._selectedQuarterKey = null;
+    this._onlyLaterWindows = false;
     this.requestRender();
   }
 
@@ -297,11 +299,18 @@ class ZonneplanPriceCard extends HTMLElement {
     });
     this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
       this._selectedQuarterKey = null;
+      this._onlyLaterWindows = false;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelector(".quarter-later-toggle")?.addEventListener("click", () => {
+      this._onlyLaterWindows = !this._onlyLaterWindows;
       this.requestRender();
     });
     this.shadowRoot.querySelectorAll("[data-quarter-key]").forEach((bar) => {
       const select = () => {
-        this._selectedQuarterKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
+        const nextKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
+        this._selectedQuarterKey = nextKey;
+        if (!nextKey) this._onlyLaterWindows = false;
         this.requestRender();
       };
       bar.addEventListener("click", select);
@@ -341,10 +350,13 @@ class ZonneplanPriceCard extends HTMLElement {
     return `${minutes} MINUTEN`;
   }
 
-  matchingWindows(points, selectedQuarter, c, locale) {
+  matchingWindows(points, selectedQuarter, c, locale, onlyLater = false) {
     const target = this.roundPrice(selectedQuarter.price, c.decimals);
     const selectedKey = this.quarterKey(selectedQuarter);
-    const matching = points.filter((p) => this.roundPrice(p.price, c.decimals) <= target);
+    const scopedPoints = onlyLater
+      ? points.filter((p) => p.start.getTime() > selectedQuarter.start.getTime())
+      : points;
+    const matching = scopedPoints.filter((p) => this.roundPrice(p.price, c.decimals) <= target);
     if (!matching.length) return { cheaperCount: 0, equalCount: 0, rangesText: "" };
 
     const equalCount = matching.filter((p) => this.roundPrice(p.price, c.decimals) === target && this.quarterKey(p) !== selectedKey).length;
@@ -370,11 +382,13 @@ class ZonneplanPriceCard extends HTMLElement {
   }
 
   selectedQuarterPanel(point, points, c, locale) {
-    const info = this.matchingWindows(points, point, c, locale);
+    const info = this.matchingWindows(points, point, c, locale, this._onlyLaterWindows);
     const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
     const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
 
-    let summary = "Geen goedkopere of even dure kwartieren";
+    let summary = this._onlyLaterWindows
+      ? "Geen latere goedkopere of even dure kwartieren"
+      : "Geen goedkopere of even dure kwartieren";
     if (info.cheaperCount > 0 || info.equalCount > 0) {
       const parts = [];
       if (info.cheaperCount > 0) parts.push(`${info.cheaperCount} goedkoper`);
@@ -389,6 +403,7 @@ class ZonneplanPriceCard extends HTMLElement {
           <strong>${escapeHtml(period)}</strong>
           <small>${escapeHtml(summary)}</small>
           ${info.rangesText ? `<small class="quarter-windows">Momenten ≤ prijs: ${escapeHtml(info.rangesText)}</small>` : ""}
+          <button class="quarter-later-toggle" type="button">${this._onlyLaterWindows ? "Toon hele dag" : "Alleen later vandaag"}</button>
         </div>
         <div class="quarter-prices">
           <b>${escapeHtml(fmt(point.price))}</b>
@@ -428,6 +443,8 @@ class ZonneplanPriceCard extends HTMLElement {
       .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
       .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
       .quarter-windows { margin-top: 6px; color: var(--primary-text-color, #e5e7eb); opacity: .9; }
+      .quarter-later-toggle { margin-top: 8px; padding: 4px 10px; border: 1px solid var(--zp-border); border-radius: 999px; background: transparent; color: var(--primary-text-color, #e5e7eb); font-size: 11px; font-weight: 600; cursor: pointer; }
+      .quarter-later-toggle:hover, .quarter-later-toggle:focus-visible { border-color: var(--primary-color, #38bdf8); outline: none; }
       .quarter-prices { text-align: right; white-space: nowrap; }
       .quarter-prices b { font-size: 17px; }
       .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }

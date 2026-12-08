@@ -1,7 +1,8 @@
-/* Home Assistant Energy Cards v1.3.1 | generated file: edit src/, not dist/ */
+/* Home Assistant Energy Cards v1.4.3 | generated file: edit src/, not dist/ */
 (() => {
   "use strict";
   const __modules = {
+  "src/version.js": () => ({ VERSION: "1.4.3" }),
   "src/index.js": (__require) => {
  const __exports = {};
  /**
@@ -1282,411 +1283,487 @@
  return __exports;
   },
   "src/cards/zonneplan-price-card.js": (__require) => {
- const __exports = {};
- const { registerCard } = __require("src/components/card-registry.js");
- const { DAY_EVENT, SYMBOLS } = __require("src/constants/zonneplan.js");
- const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
- const {
- currentPoint,
- dayKey,
- escapeHtml,
- formatDay,
- formatTime,
- localeFor,
- minuteOfDay,
- niceMaximum,
- normalizePriceConfig,
- priceCategory,
- pricePoints,
- tomorrowKey,
- } = __require("src/utils/zonneplan.js");
- class ZonneplanPriceCard extends HTMLElement {
- constructor() {
- super();
- this.attachShadow({ mode: "open" });
- this._hass = null;
- this._config = null;
- this._selectedDay = "today";
- this._selectedQuarterKey = null;
- this._showBare = false;
- this._renderQueued = false;
- this._syncHandler = (event) => {
- if (!this._config || event.detail?.syncId !== this._config.syncId) return;
- if (event.detail.day === "today" || event.detail.day === "tomorrow") {
- this._selectedDay = event.detail.day;
- this._selectedQuarterKey = null;
- this.requestRender();
- }
- };
- }
- 
- setConfig(config) {
- if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
- this._config = normalizePriceConfig(config);
- this._showBare = this._config.barePriceDefault;
- this._selectedQuarterKey = null;
- this.requestRender();
- }
- 
- set hass(value) {
- this._hass = value;
- this.requestRender();
- }
- 
- getCardSize() { return 7; }
- 
- connectedCallback() {
- window.addEventListener(DAY_EVENT, this._syncHandler);
- this.requestRender();
- }
- 
- disconnectedCallback() {
- window.removeEventListener(DAY_EVENT, this._syncHandler);
- }
- 
- requestRender() {
- if (this._renderQueued) return;
- this._renderQueued = true;
- requestAnimationFrame(() => {
- this._renderQueued = false;
- this.render();
- });
- }
- 
- selectDay(day, tomorrowAvailable) {
- if (day === "tomorrow" && !tomorrowAvailable) return;
- this._selectedDay = day;
- this._selectedQuarterKey = null;
- window.dispatchEvent(new CustomEvent(DAY_EVENT, {
- detail: { syncId: this._config.syncId, day }
- }));
- this.requestRender();
- }
- 
- render() {
- if (!this._config || !this._hass) return;
- const c = this._config;
- const entity = this._hass.states?.[c.entity];
- const all = pricePoints(entity, c);
- const now = new Date();
- const today = dayKey(now, c.timeZone);
- const tomorrow = tomorrowKey(now, c.timeZone);
- const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
- const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
- const tomorrowAvailable = tomorrowPoints.length > 0;
- 
- if (this._selectedDay === "tomorrow" && !tomorrowAvailable) {
- this._selectedDay = "today";
- }
- 
- const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
- const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
- const selectedQuarter = points.find((point) => this.quarterKey(point) === this._selectedQuarterKey) || null;
- const locale = localeFor(this._hass, c.locale);
- const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
- const current = currentPoint(all, now);
- const stateNumber = Number(entity?.state);
- const currentValue = Number.isFinite(stateNumber) ? stateNumber : current?.price;
- const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
- const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
- const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
- const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
- const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
- const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
- const dayTitle = formatDay(dayDate, locale, c.timeZone);
- const cheapestWindow = this.cheapestWindow(points, c.cheapBlockQuarters);
- 
- this.shadowRoot.innerHTML = `
- <style>${BASE_STYLE}${this.priceStyle()}</style>
- <ha-card>
- <div class="shell">
- <div class="header">
- <div class="identity">
- <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
- <div class="titles">
- <div class="title">${escapeHtml(c.title)}</div>
- <div class="subtitle">${escapeHtml(c.subtitle)}</div>
- </div>
- </div>
- ${this.daySelector(tomorrowAvailable)}
- </div>
- 
- <div class="stats">
- ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
- ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
- ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
- </div>
- 
- <div class="chart-top">
- <div>
- <div class="chart-heading">${escapeHtml(dayTitle)}</div>
- ${c.showLegend ? this.legend(c) : ""}
- </div>
- ${c.showBarePrice ? this.bareToggle() : ""}
- </div>
- 
- ${points.length ? this.priceChart(points, selectedKey, now, c, selectedQuarter) : this.emptyState(this._selectedDay)}
+const __exports = {};
+const { registerCard } = __require("src/components/card-registry.js");
+const { DAY_EVENT, SYMBOLS } = __require("src/constants/zonneplan.js");
+const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
+const {
+  currentPoint,
+  dayKey,
+  escapeHtml,
+  formatDay,
+  formatTime,
+  localeFor,
+  minuteOfDay,
+  niceMaximum,
+  normalizePriceConfig,
+  priceCategory,
+  pricePoints,
+  tomorrowKey,
+} = __require("src/utils/zonneplan.js");
 
- ${selectedQuarter ? this.selectedQuarterPanel(selectedQuarter, points, c, locale) : ""}
- 
- ${minimum ? `
- <div class="cheapest">
- <div class="cheapest-icon" aria-hidden="true">${SYMBOLS.down}</div>
- <div class="cheapest-copy">
- <span>${cheapestWindow ? `GOEDKOOPSTE ${escapeHtml(this.windowLabel(cheapestWindow.length, c.intervalMinutes))}` : "GOEDKOOPSTE KWARTIER"}</span>
- <strong>${escapeHtml(cheapestWindow ? `${formatTime(cheapestWindow.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(cheapestWindow.end, locale, c.timeZone)}` : range(minimum))}</strong>
- </div>
- <div class="cheapest-price">${escapeHtml(fmt(cheapestWindow?.average ?? minimum.price))}</div>
- </div>` : ""}
- </div>
- </ha-card>
- `;
- 
- this.bindPriceEvents(tomorrowAvailable);
- }
- 
- categoryLabel(category) {
- return ({ cheap: "Goedkoop", normal: "Normaal", high: "Hoog", expensive: "Duur" })[category] || category;
- }
- 
- daySelector(tomorrowAvailable) {
- const disabled = !tomorrowAvailable;
- const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
- return `
- <div class="day-selector" role="group" aria-label="Selecteer dag">
- <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
- <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
- data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
- title="${escapeHtml(explanation)}">Morgen</button>
- </div>`;
- }
- 
- statCard(label, value, detail, extraClass) {
- return `
- <div class="stat ${extraClass}">
- <span>${escapeHtml(label)}</span>
- <strong>${escapeHtml(value)}</strong>
- <small>${escapeHtml(detail)}</small>
- </div>`;
- }
- 
- legend(c) {
- const entries = [
- [c.colors.cheap, "Goedkoop"],
- [c.colors.normal, "Normaal"],
- [c.colors.high, "Hoog"],
- [c.colors.expensive, "Duur"]
- ];
- return `<div class="legend">${entries.map(([color, label]) => `
- <span><i style="background:${escapeHtml(color)}"></i>${label}</span>`).join("")}</div>`;
- }
- 
- bareToggle() {
- return `
- <label class="bare-toggle">
- <span>Kale prijs</span>
- <input type="checkbox" ${this._showBare ? "checked" : ""} aria-label="Toon kale prijs">
- <i aria-hidden="true"></i>
- </label>`;
- }
- 
- emptyState(day) {
- const isTomorrow = day === "tomorrow";
- return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
- }
- 
- priceChart(points, selectedKey, now, c, selectedQuarter) {
- const width = 720;
- const height = c.chartHeight;
- const pad = { left: 48, right: 8, top: 18, bottom: 32 };
- const plotW = width - pad.left - pad.right;
- const plotH = height - pad.top - pad.bottom;
- const values = points.flatMap((p) => [p.price, this._showBare && Number.isFinite(p.bare) ? p.bare : p.price]);
- const rawMin = Math.min(0, ...values);
- const rawMax = Math.max(...values, 0.01);
- const yMax = niceMaximum(rawMax * 1.04);
- const yMin = rawMin < 0 ? -niceMaximum(Math.abs(rawMin) * 1.08) : 0;
- const ySpan = yMax - yMin || 1;
- const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
- const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
- const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * .80);
- const baseline = y(Math.max(0, yMin));
- 
- const grid = Array.from({ length: 5 }, (_, index) => {
- const value = yMin + ((4 - index) / 4) * ySpan;
- const yy = pad.top + (index / 4) * plotH;
- return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" />
- <text class="axis-label" x="${pad.left - 10}" y="${yy + 4}" text-anchor="end">${value.toFixed(2)}</text>`;
- }).join("");
- 
- const bars = points.map((point) => {
- const category = priceCategory(point.price, c.limits);
- const color = c.colors[category];
- const xx = x(point.start) + 1;
- const yy = point.price >= 0 ? y(point.price) : baseline;
- const hh = Math.max(1, Math.abs(y(point.price) - baseline));
- const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
- const key = this.quarterKey(point);
- const isSelected = selectedQuarter && key === this.quarterKey(selectedQuarter);
- const isCheaper = selectedQuarter && point.price < selectedQuarter.price;
- const classes = ["price-bar", isSelected ? "selected" : "", isCheaper ? "cheaper" : ""].filter(Boolean).join(" ");
- return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
- }).join("");
- 
- const barePoints = points.filter((p) => Number.isFinite(p.bare));
- const barePath = this._showBare && barePoints.length > 1
- ? `<path class="bare-line" stroke="${escapeHtml(c.colors.bare)}" d="${barePoints.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.bare).toFixed(2)}`).join(" ")}" />`
- : "";
- 
- const nowIsSelected = dayKey(now, c.timeZone) === selectedKey;
- const nowX = x(now);
- const nowLine = nowIsSelected
- ? `<line class="now-line" x1="${nowX}" y1="${pad.top}" x2="${nowX}" y2="${pad.top + plotH}" /><text class="now-label" x="${nowX + 5}" y="${pad.top + 10}">NU</text>`
- : "";
- 
- const xTicks = [0, 6, 12, 18, 24].map((hour, index) => {
- const xx = pad.left + (hour / 24) * plotW;
- const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
- return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
- }).join("");
- 
- return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
- }
- 
- bindPriceEvents(tomorrowAvailable) {
- this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
- button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
- });
- const toggle = this.shadowRoot.querySelector(".bare-toggle input");
- toggle?.addEventListener("change", () => {
- this._showBare = toggle.checked;
- this.requestRender();
- });
- this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
- this._selectedQuarterKey = null;
- this.requestRender();
- });
- this.shadowRoot.querySelectorAll("[data-quarter-key]").forEach((bar) => {
- const select = () => {
- this._selectedQuarterKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
- this.requestRender();
- };
- bar.addEventListener("click", select);
- bar.addEventListener("keydown", (event) => {
- if (event.key === "Enter" || event.key === " ") {
- event.preventDefault();
- select();
- }
- });
- });
- }
+function finiteNumberOrNull(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
- quarterKey(point) {
- return point?.start instanceof Date ? point.start.toISOString() : "";
- }
+class ZonneplanPriceCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._selectedDay = "today";
+    this._selectedQuarterKey = null;
+    this._onlyLaterWindows = false;
+    this._showBare = false;
+    this._renderQueued = false;
+    this._syncHandler = (event) => {
+      if (!this._config || event.detail?.syncId !== this._config.syncId) return;
+      if (event.detail.day === "today" || event.detail.day === "tomorrow") {
+        this._selectedDay = event.detail.day;
+        this._selectedQuarterKey = null;
+        this.requestRender();
+      }
+    };
+  }
 
- cheapestWindow(points, requestedSize) {
- const size = Math.max(1, Math.min(points.length, Math.trunc(Number(requestedSize) || 4)));
- if (!points.length || points.length < size) return null;
- let best = null;
- for (let index = 0; index <= points.length - size; index += 1) {
- const windowPoints = points.slice(index, index + size);
- const contiguous = windowPoints.every((point, offset) => offset === 0 ||
- point.start.getTime() === windowPoints[offset - 1].end.getTime());
- if (!contiguous) continue;
- const average = windowPoints.reduce((sum, point) => sum + point.price, 0) / size;
- if (!best || average < best.average) {
- best = { start: windowPoints[0].start, end: windowPoints.at(-1).end, average, length: size };
- }
- }
- return best;
- }
+  setConfig(config) {
+    if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
+    this._config = normalizePriceConfig(config);
+    this._showBare = this._config.barePriceDefault;
+    this._selectedQuarterKey = null;
+    this._onlyLaterWindows = false;
+    this.requestRender();
+  }
 
- windowLabel(quarters, intervalMinutes) {
- const minutes = quarters * intervalMinutes;
- if (minutes % 60 === 0) return `${minutes / 60} UUR`;
- return `${minutes} MINUTEN`;
- }
+  set hass(value) {
+    this._hass = value;
+    this.requestRender();
+  }
 
- selectedQuarterPanel(point, points, c, locale) {
- const cheaper = points.filter((candidate) => candidate.price < point.price).length;
- const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
- const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
- return `
- <div class="quarter-detail" aria-live="polite">
- <div>
- <span>GESELECTEERD KWARTIER</span>
- <strong>${escapeHtml(period)}</strong>
- <small>${cheaper === 0 ? "Dit is het goedkoopste kwartier" : `${cheaper} kwartier${cheaper === 1 ? "" : "en"} zijn goedkoper`}</small>
- </div>
- <div class="quarter-prices">
- <b>${escapeHtml(fmt(point.price))}</b>
- ${Number.isFinite(point.bare) ? `<small>Kaal: ${escapeHtml(fmt(point.bare))}</small>` : ""}
- </div>
- <button class="quarter-clear" type="button" aria-label="Wis geselecteerd kwartier">&times;</button>
- </div>`;
- }
- 
- priceStyle() {
- return `
- .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
- .stat { min-width: 0; min-height: 113px; padding: 16px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
- .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
- .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; }
- .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(18px, 3.5vw, 24px); line-height: 1; letter-spacing: -.03em; white-space: nowrap; }
- .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
- .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
- .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
- .legend span { display: inline-flex; align-items: center; gap: 6px; }
- .legend i { width: 9px; height: 9px; border-radius: 3px; }
- .bare-toggle { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 2px; color: var(--zp-muted); font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
- .bare-toggle input { position: absolute; opacity: 0; pointer-events: none; }
- .bare-toggle i { position: relative; width: 34px; height: 20px; border: 1px solid var(--zp-border); border-radius: 999px; background: rgba(148, 163, 184, .24); transition: .18s ease; }
- .bare-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: .18s ease; }
- .bare-toggle input:checked + i { background: color-mix(in srgb, var(--primary-color, #38bdf8) 40%, transparent); }
- .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
- .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
- .price-bar:hover, .price-bar:focus { opacity: 1; filter: brightness(1.18); }
- .price-bar.cheaper { opacity: 1; filter: saturate(1.25) brightness(1.08); }
- .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 3; paint-order: stroke; filter: brightness(1.22); }
- .quarter-detail { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; margin-top: 14px; padding: 14px 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 58%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 10%, var(--zp-panel)); }
- .quarter-detail span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
- .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
- .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
- .quarter-prices { text-align: right; white-space: nowrap; }
- .quarter-prices b { font-size: 17px; }
- .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
- .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
- .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
- .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
- .cheapest-copy { min-width: 0; }
- .cheapest-copy span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
- .cheapest-copy strong { display: block; margin-top: 4px; font-size: 13px; }
- .cheapest-price { font-size: 16px; font-weight: 800; white-space: nowrap; }
- @media (max-width: 520px) {
- .stats { gap: 7px; }
- .stat { min-height: 104px; padding: 13px 11px; }
- .stat strong { font-size: 18px; }
- .stat small { font-size: 10px; }
- .chart-top { align-items: flex-start; }
- .cheapest { grid-template-columns: auto 1fr; }
- .cheapest-price { grid-column: 2; }
- .quarter-detail { grid-template-columns: 1fr auto; }
- .quarter-clear { position: absolute; top: 8px; right: 8px; }
- .quarter-prices { padding-right: 32px; }
- }
- `;
- }
- }
- 
- registerCard({
- type: "zonneplan-price-card",
- element: ZonneplanPriceCard,
- name: "Zonneplan Stroomprijzen",
- description: "Kwartierprijzen van Zonneplan met Vandaag/Morgen-selectie.",
- });
- Object.assign(__exports, { ZonneplanPriceCard });
- return __exports;
+  getCardSize() { return 7; }
+
+  connectedCallback() {
+    window.addEventListener(DAY_EVENT, this._syncHandler);
+    this.requestRender();
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener(DAY_EVENT, this._syncHandler);
+  }
+
+  requestRender() {
+    if (this._renderQueued) return;
+    this._renderQueued = true;
+    requestAnimationFrame(() => {
+      this._renderQueued = false;
+      this.render();
+    });
+  }
+
+  selectDay(day, tomorrowAvailable) {
+    if (day === "tomorrow" && !tomorrowAvailable) return;
+    this._selectedDay = day;
+    this._selectedQuarterKey = null;
+    window.dispatchEvent(new CustomEvent(DAY_EVENT, {
+      detail: { syncId: this._config.syncId, day }
+    }));
+    this.requestRender();
+  }
+
+  roundPrice(value, decimals) {
+    const factor = 10 ** decimals;
+    return Math.round(value * factor) / factor;
+  }
+
+  render() {
+    if (!this._config || !this._hass) return;
+    const c = this._config;
+    const entity = this._hass.states?.[c.entity];
+    const all = pricePoints(entity, c);
+    const now = new Date();
+    const today = dayKey(now, c.timeZone);
+    const tomorrow = tomorrowKey(now, c.timeZone);
+    const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
+    const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
+    const tomorrowAvailable = tomorrowPoints.length > 0;
+
+    if (this._selectedDay === "tomorrow" && !tomorrowAvailable) {
+      this._selectedDay = "today";
+    }
+
+    const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
+    const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
+    const selectedQuarter = points.find((point) => this.quarterKey(point) === this._selectedQuarterKey) || null;
+    const locale = localeFor(this._hass, c.locale);
+    const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
+    const current = currentPoint(all, now);
+    const stateNumber = finiteNumberOrNull(entity?.state);
+    const currentValue = stateNumber != null ? stateNumber : current?.price;
+    const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
+    const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
+    const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
+    const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+    const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
+    const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
+    const dayTitle = formatDay(dayDate, locale, c.timeZone);
+    const cheapestWindow = this.cheapestWindow(points, c.cheapBlockQuarters);
+
+    this.shadowRoot.innerHTML = `
+      <style>${BASE_STYLE}${this.priceStyle()}</style>
+      <ha-card>
+        <div class="shell">
+          <div class="header">
+            <div class="identity">
+              <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
+              <div class="titles">
+                <div class="title">${escapeHtml(c.title)}</div>
+                <div class="subtitle">${escapeHtml(c.subtitle)}</div>
+              </div>
+            </div>
+            ${this.daySelector(tomorrowAvailable)}
+          </div>
+
+          <div class="stats">
+            ${this.statCard("ACTUEEL", fmt(currentValue), current ? `${categoryLabel} ${SYMBOLS.bullet} ${range(current)}` : categoryLabel, "current")}
+            ${this.statCard("LAAGSTE", fmt(minimum?.price), range(minimum), "")}
+            ${this.statCard("HOOGSTE", fmt(maximum?.price), range(maximum), "")}
+          </div>
+
+          <div class="chart-top">
+            <div>
+              <div class="chart-heading">${escapeHtml(dayTitle)}</div>
+              ${c.showLegend ? this.legend(c) : ""}
+            </div>
+            ${c.showBarePrice ? this.bareToggle() : ""}
+          </div>
+
+          ${points.length ? this.priceChart(points, selectedKey, now, c, selectedQuarter) : this.emptyState(this._selectedDay)}
+
+          ${selectedQuarter ? this.selectedQuarterPanel(selectedQuarter, points, c, locale) : ""}
+
+          ${minimum ? `
+            <div class="cheapest">
+              <div class="cheapest-icon" aria-hidden="true">${SYMBOLS.down}</div>
+              <div class="cheapest-copy">
+                <span>${cheapestWindow ? `GOEDKOOPSTE ${escapeHtml(this.windowLabel(cheapestWindow.length, c.intervalMinutes))}` : "GOEDKOOPSTE KWARTIER"}</span>
+                <strong>${escapeHtml(cheapestWindow ? `${formatTime(cheapestWindow.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(cheapestWindow.end, locale, c.timeZone)}` : range(minimum))}</strong>
+              </div>
+              <div class="cheapest-price">${escapeHtml(fmt(cheapestWindow?.average ?? minimum.price))}</div>
+            </div>` : ""}
+        </div>
+      </ha-card>
+    `;
+
+    this.bindPriceEvents(tomorrowAvailable);
+  }
+
+  categoryLabel(category) {
+    return ({ cheap: "Goedkoop", normal: "Normaal", high: "Hoog", expensive: "Duur" })[category] || category;
+  }
+
+  daySelector(tomorrowAvailable) {
+    const disabled = !tomorrowAvailable;
+    const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
+    return `
+      <div class="day-selector" role="group" aria-label="Selecteer dag">
+        <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
+        <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
+          data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
+          title="${escapeHtml(explanation)}">Morgen</button>
+      </div>`;
+  }
+
+  statCard(label, value, detail, extraClass) {
+    return `
+      <div class="stat ${extraClass}">
+        <span>${escapeHtml(label)}</span>
+        <strong title="${escapeHtml(value)}">${escapeHtml(value)}</strong>
+        <small title="${escapeHtml(detail)}">${escapeHtml(detail)}</small>
+      </div>`;
+  }
+
+  legend(c) {
+    const entries = [
+      [c.colors.cheap, "Goedkoop"],
+      [c.colors.normal, "Normaal"],
+      [c.colors.high, "Hoog"],
+      [c.colors.expensive, "Duur"]
+    ];
+    return `<div class="legend">${entries.map(([color, label]) => `
+      <span><i style="background:${escapeHtml(color)}"></i>${label}</span>`).join("")}</div>`;
+  }
+
+  bareToggle() {
+    return `
+      <label class="bare-toggle">
+        <span>Kale prijs</span>
+        <input type="checkbox" ${this._showBare ? "checked" : ""} aria-label="Toon kale prijs">
+        <i aria-hidden="true"></i>
+      </label>`;
+  }
+
+  emptyState(day) {
+    const isTomorrow = day === "tomorrow";
+    return `<div class="empty"><div><strong>${isTomorrow ? "Morgenprijzen nog niet bekend" : "Geen prijsgegevens"}</strong>${isTomorrow ? "Zodra Zonneplan de prijzen publiceert, wordt Morgen automatisch actief." : "Controleer de sensor en het forecast-attribuut."}</div></div>`;
+  }
+
+  priceChart(points, selectedKey, now, c, selectedQuarter) {
+    const width = 720;
+    const height = c.chartHeight;
+    const pad = { left: 48, right: 8, top: 18, bottom: 32 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const values = points.flatMap((p) => [p.price, this._showBare && Number.isFinite(p.bare) ? p.bare : p.price]);
+    const rawMin = Math.min(0, ...values);
+    const rawMax = Math.max(...values, 0.01);
+    const yMax = niceMaximum(rawMax * 1.04);
+    const yMin = rawMin < 0 ? -niceMaximum(Math.abs(rawMin) * 1.08) : 0;
+    const ySpan = yMax - yMin || 1;
+    const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
+    const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
+    const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * 0.80);
+    const baseline = y(Math.max(0, yMin));
+    const target = selectedQuarter ? this.roundPrice(selectedQuarter.price, c.decimals) : null;
+
+    const grid = Array.from({ length: 5 }, (_, index) => {
+      const value = yMin + ((4 - index) / 4) * ySpan;
+      const yy = pad.top + (index / 4) * plotH;
+      return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" />
+        <text class="axis-label" x="${pad.left - 10}" y="${yy + 4}" text-anchor="end">${value.toFixed(2)}</text>`;
+    }).join("");
+
+    const bars = points.map((point) => {
+      const category = priceCategory(point.price, c.limits);
+      const color = c.colors[category];
+      const xx = x(point.start) + 1;
+      const yy = point.price >= 0 ? y(point.price) : baseline;
+      const hh = Math.max(1, Math.abs(y(point.price) - baseline));
+      const tip = `${formatTime(point.start, localeFor(this._hass, c.locale), c.timeZone)}: ${SYMBOLS.euro}${point.price.toFixed(c.decimals)}/kWh`;
+      const key = this.quarterKey(point);
+      const pointPrice = this.roundPrice(point.price, c.decimals);
+      const isSelected = Boolean(selectedQuarter && key === this.quarterKey(selectedQuarter));
+      const isEligible = Boolean(selectedQuarter && !isSelected && pointPrice <= target);
+      const isDimmed = Boolean(selectedQuarter && !isSelected && pointPrice > target);
+      const classes = ["price-bar", isSelected ? "selected" : "", isEligible ? "eligible" : "", isDimmed ? "dimmed" : ""].filter(Boolean).join(" ");
+      return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+    }).join("");
+
+    const barePoints = points.filter((p) => Number.isFinite(p.bare));
+    const barePath = this._showBare && barePoints.length > 1
+      ? `<path class="bare-line" stroke="${escapeHtml(c.colors.bare)}" d="${barePoints.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.bare).toFixed(2)}`).join(" ")}" />`
+      : "";
+
+    const nowIsSelected = dayKey(now, c.timeZone) === selectedKey;
+    const nowX = x(now);
+    const nowLine = nowIsSelected
+      ? `<line class="now-line" x1="${nowX}" y1="${pad.top}" x2="${nowX}" y2="${pad.top + plotH}" /><text class="now-label" x="${nowX + 5}" y="${pad.top + 10}">NU</text>`
+      : "";
+
+    const xTicks = [0, 6, 12, 18, 24].map((hour, index) => {
+      const xx = pad.left + (hour / 24) * plotW;
+      const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
+      return `<text class="axis-label" x="${xx}" y="${height - 8}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
+    }).join("");
+
+    return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kwartierprijzen voor ${escapeHtml(selectedKey)}">${grid}${bars}${barePath}${nowLine}${xTicks}</svg></div>`;
+  }
+
+  bindPriceEvents(tomorrowAvailable) {
+    this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
+      button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
+    });
+    const toggle = this.shadowRoot.querySelector(".bare-toggle input");
+    toggle?.addEventListener("change", () => {
+      this._showBare = toggle.checked;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
+      this._selectedQuarterKey = null;
+      this._onlyLaterWindows = false;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelector(".quarter-later-toggle")?.addEventListener("click", () => {
+      this._onlyLaterWindows = !this._onlyLaterWindows;
+      this.requestRender();
+    });
+    this.shadowRoot.querySelectorAll("[data-quarter-key]").forEach((bar) => {
+      const select = () => {
+        const nextKey = this._selectedQuarterKey === bar.dataset.quarterKey ? null : bar.dataset.quarterKey;
+        this._selectedQuarterKey = nextKey;
+        if (!nextKey) this._onlyLaterWindows = false;
+        this.requestRender();
+      };
+      bar.addEventListener("click", select);
+      bar.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
+    });
+  }
+
+  quarterKey(point) {
+    return point?.start instanceof Date ? point.start.toISOString() : "";
+  }
+
+  cheapestWindow(points, requestedSize) {
+    const size = Math.max(1, Math.min(points.length, Math.trunc(Number(requestedSize) || 4)));
+    if (!points.length || points.length < size) return null;
+    let best = null;
+    for (let index = 0; index <= points.length - size; index += 1) {
+      const windowPoints = points.slice(index, index + size);
+      const contiguous = windowPoints.every((point, offset) => offset === 0 ||
+        point.start.getTime() === windowPoints[offset - 1].end.getTime());
+      if (!contiguous) continue;
+      const average = windowPoints.reduce((sum, point) => sum + point.price, 0) / size;
+      if (!best || average < best.average) {
+        best = { start: windowPoints[0].start, end: windowPoints.at(-1).end, average, length: size };
+      }
+    }
+    return best;
+  }
+
+  windowLabel(quarters, intervalMinutes) {
+    const minutes = quarters * intervalMinutes;
+    if (minutes % 60 === 0) return `${minutes / 60} UUR`;
+    return `${minutes} MINUTEN`;
+  }
+
+  matchingWindows(points, selectedQuarter, c, locale, onlyLater = false) {
+    const target = this.roundPrice(selectedQuarter.price, c.decimals);
+    const selectedKey = this.quarterKey(selectedQuarter);
+    const scopedPoints = onlyLater
+      ? points.filter((p) => p.start.getTime() > selectedQuarter.start.getTime())
+      : points;
+    const matching = scopedPoints.filter((p) => this.roundPrice(p.price, c.decimals) <= target);
+    if (!matching.length) return { cheaperCount: 0, equalCount: 0, rangesText: "" };
+
+    const equalCount = matching.filter((p) => this.roundPrice(p.price, c.decimals) === target && this.quarterKey(p) !== selectedKey).length;
+    const cheaperCount = matching.filter((p) => this.roundPrice(p.price, c.decimals) < target).length;
+
+    const sorted = [...matching].sort((a, b) => a.start - b.start);
+    const blocks = [];
+    for (const pt of sorted) {
+      const prev = blocks.at(-1);
+      if (prev && prev.end.getTime() === pt.start.getTime()) {
+        prev.end = pt.end;
+      } else {
+        blocks.push({ start: pt.start, end: pt.end });
+      }
+    }
+
+    const rangesText = blocks
+      .slice(0, 6)
+      .map((b) => `${formatTime(b.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(b.end, locale, c.timeZone)}`)
+      .join(", ") + (blocks.length > 6 ? ` (+${blocks.length - 6})` : "");
+
+    return { cheaperCount, equalCount, rangesText };
+  }
+
+  selectedQuarterPanel(point, points, c, locale) {
+    const info = this.matchingWindows(points, point, c, locale, this._onlyLaterWindows);
+    const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
+    const period = `${formatTime(point.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(point.end, locale, c.timeZone)}`;
+
+    let summary = this._onlyLaterWindows
+      ? "Geen latere goedkopere of even dure kwartieren"
+      : "Geen goedkopere of even dure kwartieren";
+    if (info.cheaperCount > 0 || info.equalCount > 0) {
+      const parts = [];
+      if (info.cheaperCount > 0) parts.push(`${info.cheaperCount} goedkoper`);
+      if (info.equalCount > 0) parts.push(`${info.equalCount} even duur`);
+      summary = `${parts.join(" · ")} (≤ ${fmt(point.price)})`;
+    }
+
+    return `
+      <div class="quarter-detail" aria-live="polite">
+        <div>
+          <span>GESELECTEERD KWARTIER</span>
+          <strong>${escapeHtml(period)}</strong>
+          <small>${escapeHtml(summary)}</small>
+          ${info.rangesText ? `<small class="quarter-windows">Momenten ≤ prijs: ${escapeHtml(info.rangesText)}</small>` : ""}
+          <button class="quarter-later-toggle" type="button">${this._onlyLaterWindows ? "Toon hele dag" : "Alleen later vandaag"}</button>
+        </div>
+        <div class="quarter-prices">
+          <b>${escapeHtml(fmt(point.price))}</b>
+          ${Number.isFinite(point.bare) ? `<small>Kaal: ${escapeHtml(fmt(point.bare))}</small>` : ""}
+        </div>
+        <button class="quarter-clear" type="button" aria-label="Wis geselecteerd kwartier">&times;</button>
+      </div>`;
+  }
+
+  priceStyle() {
+    return `
+      .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 22px; }
+      .stat { container-type: inline-size; min-width: 0; overflow: hidden; min-height: 113px; padding: 14px 12px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
+      .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
+      .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(13px, 14.5cqi, 22px); line-height: 1.05; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+      .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
+      .legend span { display: inline-flex; align-items: center; gap: 6px; }
+      .legend i { width: 9px; height: 9px; border-radius: 3px; }
+      .bare-toggle { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 2px; color: var(--zp-muted); font-size: 11px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+      .bare-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+      .bare-toggle i { position: relative; width: 34px; height: 20px; border: 1px solid var(--zp-border); border-radius: 999px; background: rgba(148, 163, 184, .24); transition: .18s ease; }
+      .bare-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: .18s ease; }
+      .bare-toggle input:checked + i { background: color-mix(in srgb, var(--primary-color, #38bdf8) 40%, transparent); }
+      .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
+      .bare-toggle input:focus-visible + i { outline: 2px solid var(--primary-color, #38bdf8); outline-offset: 2px; }
+      .chart-wrap svg { display: block; width: 100%; height: auto; }
+      .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
+      .price-bar:hover, .price-bar:focus-visible { opacity: 1; filter: brightness(1.18); }
+      .price-bar.eligible { opacity: 1; filter: saturate(1.15) brightness(1.06); }
+      .price-bar.dimmed { opacity: .22; filter: grayscale(.85) saturate(.35); }
+      .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 1.5; paint-order: stroke; filter: brightness(1.22); }
+      .quarter-detail { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; margin-top: 14px; padding: 14px 15px; border: 1px solid color-mix(in srgb, var(--primary-color, #38bdf8) 58%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--primary-color, #38bdf8) 10%, var(--zp-panel)); }
+      .quarter-detail span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+      .quarter-detail strong { display: block; margin-top: 4px; font-size: 14px; }
+      .quarter-detail small { display: block; margin-top: 4px; color: var(--zp-muted); font-size: 11px; }
+      .quarter-windows { margin-top: 6px; color: var(--primary-text-color, #e5e7eb); opacity: .9; }
+      .quarter-later-toggle { margin-top: 8px; padding: 4px 10px; border: 1px solid var(--zp-border); border-radius: 999px; background: transparent; color: var(--primary-text-color, #e5e7eb); font-size: 11px; font-weight: 600; cursor: pointer; }
+      .quarter-later-toggle:hover, .quarter-later-toggle:focus-visible { border-color: var(--primary-color, #38bdf8); outline: none; }
+      .quarter-prices { text-align: right; white-space: nowrap; }
+      .quarter-prices b { font-size: 17px; }
+      .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
+      .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
+      .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
+      .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
+      .cheapest-copy { min-width: 0; }
+      .cheapest-copy span { display: block; color: var(--zp-muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+      .cheapest-copy strong { display: block; margin-top: 4px; font-size: 13px; }
+      .cheapest-price { font-size: 16px; font-weight: 800; white-space: nowrap; }
+      @media (max-width: 520px) {
+        .stats { gap: 7px; }
+        .stat { min-height: 104px; padding: 12px 9px; }
+        .stat strong { font-size: clamp(12px, 14cqi, 18px); }
+        .stat small { font-size: 10px; }
+        .chart-top { align-items: flex-start; }
+        .cheapest { grid-template-columns: auto 1fr; }
+        .cheapest-price { grid-column: 2; }
+        .quarter-detail { grid-template-columns: 1fr auto; }
+        .quarter-clear { position: absolute; top: 8px; right: 8px; }
+        .quarter-prices { padding-right: 32px; }
+      }
+    `;
+  }
+}
+
+registerCard({
+  type: "zonneplan-price-card",
+  element: ZonneplanPriceCard,
+  name: "Zonneplan Stroomprijzen",
+  description: "Kwartierprijzen van Zonneplan met Vandaag/Morgen-selectie.",
+});
+Object.assign(__exports, { ZonneplanPriceCard });
+return __exports;
   },
   "src/cards/zonneplan-sustainability-card.js": (__require) => {
  const __exports = {};
@@ -1867,347 +1944,376 @@
  return __exports;
   },
   "src/cards/victron-efficiency-card.js": (__require) => {
- const __exports = {};
- const { registerCard } = __require("src/components/card-registry.js");
- const VICTRON_EFFICIENCY_CARD_VERSION = "1.3.1";
+const __exports = {};
+const { registerCard } = __require("src/components/card-registry.js");
+const { VERSION: VICTRON_EFFICIENCY_CARD_VERSION } = __require("src/version.js");
 
- function finite(value) {
- const number = Number(value);
- return Number.isFinite(number) ? number : null;
- }
+function finite(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
 
- function clamp(value, minimum, maximum) {
- return Math.min(maximum, Math.max(minimum, value));
- }
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
 
- function escapeHtml(value) {
- return String(value ?? "")
- .replaceAll("&", "&amp;")
- .replaceAll("<", "&lt;")
- .replaceAll(">", "&gt;")
- .replaceAll('"', "&quot;")
- .replaceAll("'", "&#039;");
- }
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
 
- function formatPower(value) {
- if (!Number.isFinite(value)) return "--";
- if (Math.abs(value) >= 1000) return `${(value / 1000).toFixed(2)} kW`;
- return `${Math.round(value)} W`;
- }
+function formatPower(value) {
+  if (!Number.isFinite(value)) return "--";
+  if (Math.abs(value) >= 1000) return `${(value / 1000).toFixed(2)} kW`;
+  return `${Math.round(value)} W`;
+}
 
- function formatEnergy(value) {
- return Number.isFinite(value) ? `${value.toFixed(value >= 10 ? 1 : 2)} kWh` : "--";
- }
+function formatEnergy(value) {
+  return Number.isFinite(value) ? `${value.toFixed(value >= 10 ? 1 : 2)} kWh` : "--";
+}
 
- function parseHistory(groups) {
- const result = new Map();
- for (const group of Array.isArray(groups) ? groups : []) {
- for (const row of Array.isArray(group) ? group : []) {
- const id = row?.entity_id;
- const time = Date.parse(row?.last_changed || row?.last_updated);
- const value = finite(row?.state);
- if (!id || !Number.isFinite(time) || value == null) continue;
- if (!result.has(id)) result.set(id, []);
- result.get(id).push({ time, value });
- }
- }
- for (const samples of result.values()) samples.sort((left, right) => left.time - right.time);
- return result;
- }
+function parseTimestamp(raw) {
+  if (raw == null || raw === "") return NaN;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? (raw < 1e12 ? raw * 1000 : raw) : NaN;
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) return NaN;
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum)) {
+    return asNum < 1e12 ? asNum * 1000 : asNum;
+  }
+  return Date.parse(trimmed);
+}
 
- function timeWeightedAverage(samples, start, end) {
- if (!samples?.length || !(end > start)) return null;
- let index = -1;
- while (index + 1 < samples.length && samples[index + 1].time <= start) index += 1;
- let current = index >= 0 ? samples[index].value : null;
- let cursor = start;
- let total = 0;
- let duration = 0;
- while (cursor < end) {
- const next = samples[index + 1];
- const boundary = next ? Math.min(end, Math.max(cursor, next.time)) : end;
- if (current != null && boundary > cursor) {
- total += current * (boundary - cursor);
- duration += boundary - cursor;
- }
- cursor = boundary;
- if (next && next.time <= end) {
- index += 1;
- current = samples[index].value;
- } else if (cursor < end) {
- cursor = end;
- }
- }
- return duration ? total / duration : null;
- }
+function parseHistory(groups, fallbackEntityIds = []) {
+  const result = new Map();
+  const list = Array.isArray(groups) ? groups : [];
+  list.forEach((group, groupIndex) => {
+    if (!Array.isArray(group)) return;
+    const groupEntityId = group[0]?.entity_id || fallbackEntityIds[groupIndex] || null;
+    for (const row of group) {
+      const id = row?.entity_id || groupEntityId;
+      const rawTime = row?.last_changed ?? row?.last_updated ?? row?.lc ?? row?.lu;
+      const rawState = row?.state !== undefined ? row?.state : row?.s;
+      const time = parseTimestamp(rawTime);
+      const value = finite(rawState);
+      if (!id || !Number.isFinite(time) || value == null) continue;
+      if (!result.has(id)) result.set(id, []);
+      result.get(id).push({ time, value });
+    }
+  });
+  for (const samples of result.values()) {
+    samples.sort((left, right) => left.time - right.time);
+  }
+  return result;
+}
 
- function aggregateHistory(efficiencySamples, powerSamples, start, end, minutes, threshold) {
- const bucketMs = Math.max(1, minutes) * 60000;
- const first = Math.floor(start / bucketMs) * bucketMs;
- const buckets = [];
- for (let bucketStart = first; bucketStart < end; bucketStart += bucketMs) {
- const bucketEnd = Math.min(end, bucketStart + bucketMs);
- if (bucketEnd <= start) continue;
- const from = Math.max(start, bucketStart);
- const efficiencyRaw = timeWeightedAverage(efficiencySamples, from, bucketEnd);
- const power = timeWeightedAverage(powerSamples, from, bucketEnd);
- const active = Number.isFinite(power) && Math.abs(power) >= threshold;
- const efficiency = Number.isFinite(efficiencyRaw) ? (active ? clamp(efficiencyRaw, 0, 100) : 0) : null;
- buckets.push({ start: from, end: bucketEnd, efficiency, power, active });
- }
- return buckets;
- }
+function timeWeightedAverage(samples, start, end) {
+  if (!samples?.length || !(end > start)) return null;
+  let index = -1;
+  while (index + 1 < samples.length && samples[index + 1].time <= start) index += 1;
+  let current = index >= 0 ? samples[index].value : null;
+  let cursor = start;
+  let total = 0;
+  let duration = 0;
+  while (cursor < end) {
+    const next = samples[index + 1];
+    const boundary = next ? Math.min(end, Math.max(cursor, next.time)) : end;
+    if (current != null && boundary > cursor) {
+      total += current * (boundary - cursor);
+      duration += boundary - cursor;
+    }
+    cursor = boundary;
+    if (next && next.time <= end) {
+      index += 1;
+      current = samples[index].value;
+    } else if (cursor < end) {
+      cursor = end;
+    }
+  }
+  return duration ? total / duration : null;
+}
 
- class VictronEfficiencyCard extends HTMLElement {
- constructor() {
- super();
- this.attachShadow({ mode: "open" });
- this._config = null;
- this._hass = null;
- this._buckets = [];
- this._loading = false;
- this._error = "";
- this._timer = null;
- this._refreshPromise = null;
- this._selectedIndex = null;
- }
+function aggregateHistory(efficiencySamples, powerSamples, start, end, minutes, threshold) {
+  const bucketMs = Math.max(1, minutes) * 60000;
+  const first = Math.floor(start / bucketMs) * bucketMs;
+  const buckets = [];
+  for (let bucketStart = first; bucketStart < end; bucketStart += bucketMs) {
+    const bucketEnd = Math.min(end, bucketStart + bucketMs);
+    if (bucketEnd <= start) continue;
+    const from = Math.max(start, bucketStart);
+    const efficiencyRaw = timeWeightedAverage(efficiencySamples, from, bucketEnd);
+    const power = timeWeightedAverage(powerSamples, from, bucketEnd);
+    const active = Number.isFinite(power) && Math.abs(power) >= threshold;
+    const efficiency = Number.isFinite(efficiencyRaw) ? (active ? clamp(efficiencyRaw, 0, 100) : 0) : null;
+    buckets.push({ start: from, end: bucketEnd, efficiency, power, active });
+  }
+  return buckets;
+}
 
- static getStubConfig() {
- return {
- title: "Victron MultiPlus-II Efficiëntie",
- subtitle: "Omvormer & accu · 5-minutenwaarden",
- efficiency_entity: "sensor.victron_omvormer_efficientie",
- power_entity: "sensor.jk_bms_power",
- hours_to_show: 24,
- aggregation_minutes: 5,
- power_threshold: 50,
- refresh_interval: 60
- };
- }
+class VictronEfficiencyCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = null;
+    this._hass = null;
+    this._buckets = [];
+    this._loading = false;
+    this._error = "";
+    this._timer = null;
+    this._refreshPromise = null;
+    this._selectedIndex = null;
+  }
 
- setConfig(config) {
- if (!config?.efficiency_entity || !config?.power_entity) {
- throw new Error("Victron efficiency card: efficiency_entity en power_entity zijn verplicht.");
- }
- this._config = {
- title: "Victron MultiPlus-II Efficiëntie",
- subtitle: "Omvormer & accu · 5-minutenwaarden",
- hours_to_show: 24,
- aggregation_minutes: 5,
- power_threshold: 50,
- refresh_interval: 60,
- chart_height: 330,
- efficiency_color: "#34d399",
- charge_color: "#38bdf8",
- discharge_color: "#818cf8",
- inactive_color: "#64748b",
- positive_label: "Laden",
- negative_label: "Ontladen",
- show_legend: true,
- show_stats: true,
- ...config
- };
- this._selectedIndex = null;
- this._restartTimer();
- this._refresh(true);
- }
+  static getStubConfig() {
+    return {
+      title: "Victron MultiPlus-II Efficiëntie",
+      subtitle: "Omvormer & accu · 5-minutenwaarden",
+      efficiency_entity: "sensor.victron_omvormer_efficientie",
+      power_entity: "sensor.jk_bms_power",
+      hours_to_show: 24,
+      aggregation_minutes: 5,
+      power_threshold: 50,
+      refresh_interval: 60
+    };
+  }
 
- set hass(value) {
- const first = !this._hass;
- this._hass = value;
- this._render();
- if (first) this._refresh(true);
- }
+  setConfig(config) {
+    if (!config?.efficiency_entity || !config?.power_entity) {
+      throw new Error("Victron efficiency card: efficiency_entity en power_entity zijn verplicht.");
+    }
+    this._config = {
+      title: "Victron MultiPlus-II Efficiëntie",
+      subtitle: "Omvormer & accu · 5-minutenwaarden",
+      hours_to_show: 24,
+      aggregation_minutes: 5,
+      power_threshold: 50,
+      refresh_interval: 60,
+      chart_height: 330,
+      efficiency_color: "#34d399",
+      charge_color: "#38bdf8",
+      discharge_color: "#818cf8",
+      inactive_color: "#64748b",
+      positive_label: "Laden",
+      negative_label: "Ontladen",
+      show_legend: true,
+      show_stats: true,
+      ...config
+    };
+    this._selectedIndex = null;
+    this._restartTimer();
+    this._refresh(true);
+  }
 
- getCardSize() { return 8; }
+  set hass(value) {
+    const first = !this._hass;
+    this._hass = value;
+    this._render();
+    if (first) this._refresh(true);
+  }
 
- connectedCallback() {
- this._restartTimer();
- this._refresh(true);
- }
+  getCardSize() { return 8; }
 
- disconnectedCallback() {
- if (this._timer) window.clearInterval(this._timer);
- this._timer = null;
- }
+  connectedCallback() {
+    this._restartTimer();
+    this._refresh(true);
+  }
 
- _restartTimer() {
- if (this._timer) window.clearInterval(this._timer);
- if (!this.isConnected || !this._config) return;
- const seconds = Math.max(30, finite(this._config.refresh_interval) || 60);
- this._timer = window.setInterval(() => this._refresh(true), seconds * 1000);
- }
+  disconnectedCallback() {
+    if (this._timer) window.clearInterval(this._timer);
+    this._timer = null;
+  }
 
- async _refresh(force = false) {
- if (!this._hass || !this._config || (this._refreshPromise && !force)) return this._refreshPromise;
- if (this._refreshPromise) return this._refreshPromise;
- const end = new Date();
- const start = new Date(end.getTime() - Math.max(1, finite(this._config.hours_to_show) || 24) * 3600000);
- const ids = [this._config.efficiency_entity, this._config.power_entity];
- const path = `history/period/${start.toISOString()}?filter_entity_id=${encodeURIComponent(ids.join(","))}&end_time=${encodeURIComponent(end.toISOString())}&minimal_response`;
- this._loading = true;
- this._error = "";
- this._render();
- this._refreshPromise = this._hass.callApi("GET", path)
- .then((history) => {
- const parsed = parseHistory(history);
- this._buckets = aggregateHistory(
- parsed.get(this._config.efficiency_entity) || [],
- parsed.get(this._config.power_entity) || [],
- start.getTime(),
- end.getTime(),
- Math.max(1, finite(this._config.aggregation_minutes) || 5),
- Math.max(0, finite(this._config.power_threshold) || 50)
- );
- this._selectedIndex = this._buckets.length ? this._buckets.length - 1 : null;
- })
- .catch((error) => { this._error = error?.message || String(error); })
- .finally(() => {
- this._loading = false;
- this._refreshPromise = null;
- this._render();
- });
- return this._refreshPromise;
- }
+  _restartTimer() {
+    if (this._timer) window.clearInterval(this._timer);
+    if (!this.isConnected || !this._config) return;
+    const seconds = Math.max(30, finite(this._config.refresh_interval) || 60);
+    this._timer = window.setInterval(() => this._refresh(true), seconds * 1000);
+  }
 
- _stats() {
- const active = this._buckets.filter((bucket) => bucket.active && Number.isFinite(bucket.efficiency));
- const powers = this._buckets.filter((bucket) => Number.isFinite(bucket.power));
- const activeAverage = active.length ? active.reduce((sum, bucket) => sum + bucket.efficiency, 0) / active.length : null;
- const peak = powers.length ? Math.max(...powers.map((bucket) => Math.abs(bucket.power))) : null;
- const energy = powers.reduce((sum, bucket) => sum + Math.abs(bucket.power) * ((bucket.end - bucket.start) / 3600000) / 1000, 0);
- const efficiencyState = finite(this._hass?.states?.[this._config.efficiency_entity]?.state);
- const powerState = finite(this._hass?.states?.[this._config.power_entity]?.state);
- const currentEfficiency = powerState != null && Math.abs(powerState) < this._config.power_threshold ? 0 : efficiencyState;
- return { activeAverage, peak, energy, currentEfficiency, currentPower: powerState };
- }
+  async _refresh(force = false) {
+    if (!this._hass || !this._config || (this._refreshPromise && !force)) return this._refreshPromise;
+    if (this._refreshPromise) return this._refreshPromise;
+    const end = new Date();
+    const start = new Date(end.getTime() - Math.max(1, finite(this._config.hours_to_show) || 24) * 3600000);
+    const ids = [this._config.efficiency_entity, this._config.power_entity];
+    const path = `history/period/${start.toISOString()}?filter_entity_id=${encodeURIComponent(ids.join(","))}&end_time=${encodeURIComponent(end.toISOString())}&minimal_response`;
+    this._loading = true;
+    this._error = "";
+    this._render();
+    this._refreshPromise = this._hass.callApi("GET", path)
+      .then((history) => {
+        const parsed = parseHistory(history, ids);
+        this._buckets = aggregateHistory(
+          parsed.get(this._config.efficiency_entity) || [],
+          parsed.get(this._config.power_entity) || [],
+          start.getTime(),
+          end.getTime(),
+          Math.max(1, finite(this._config.aggregation_minutes) || 5),
+          Math.max(0, finite(this._config.power_threshold) ?? 50)
+        );
+        this._selectedIndex = this._buckets.length ? this._buckets.length - 1 : null;
+      })
+      .catch((error) => { this._error = error?.message || String(error); })
+      .finally(() => {
+        this._loading = false;
+        this._refreshPromise = null;
+        this._render();
+      });
+    return this._refreshPromise;
+  }
 
- _render() {
- if (!this._config || !this._hass) return;
- const c = this._config;
- const stats = this._stats();
- this.shadowRoot.innerHTML = `
- <style>${this._styles()}</style>
- <ha-card>
- <div class="shell">
- <header>
- <div class="identity"><div class="icon">⚡</div><div><h2>${escapeHtml(c.title)}</h2><p>${escapeHtml(c.subtitle)}</p></div></div>
- <div class="status ${this._loading ? "loading" : ""}">${this._loading ? "Vernieuwen…" : `${c.hours_to_show} uur`}</div>
- </header>
- ${c.show_stats ? `<section class="stats">
- ${this._stat("EFFICIËNTIE", Number.isFinite(stats.currentEfficiency) ? `${stats.currentEfficiency.toFixed(1)}%` : "--", "Actueel")}
- ${this._stat("ACTIEF GEMIDDELDE", Number.isFinite(stats.activeAverage) ? `${stats.activeAverage.toFixed(1)}%` : "--", `Boven ${c.power_threshold} W`)}
- ${this._stat("ACCUVERMOGEN", formatPower(stats.currentPower), stats.currentPower >= 0 ? c.positive_label : c.negative_label)}
- ${this._stat("PIEK / DOORZET", formatPower(stats.peak), formatEnergy(stats.energy))}
- </section>` : ""}
- ${this._error ? `<div class="warning">Historie kon niet worden geladen: ${escapeHtml(this._error)}</div>` : ""}
- ${this._buckets.length ? this._chart(c) : `<div class="empty">${this._loading ? "Historie laden…" : "Geen historie beschikbaar."}</div>`}
- </div>
- </ha-card>`;
- this._bindEvents();
- }
+  _stats() {
+    const threshold = Math.max(0, finite(this._config.power_threshold) ?? 50);
+    const active = this._buckets.filter((bucket) => bucket.active && Number.isFinite(bucket.efficiency));
+    const powers = this._buckets.filter((bucket) => Number.isFinite(bucket.power));
+    const activeAverage = active.length ? active.reduce((sum, bucket) => sum + bucket.efficiency, 0) / active.length : null;
+    const peak = powers.length ? Math.max(...powers.map((bucket) => Math.abs(bucket.power))) : null;
+    const energy = powers.reduce((sum, bucket) => sum + Math.abs(bucket.power) * ((bucket.end - bucket.start) / 3600000) / 1000, 0);
+    const efficiencyState = finite(this._hass?.states?.[this._config.efficiency_entity]?.state);
+    const powerState = finite(this._hass?.states?.[this._config.power_entity]?.state);
+    const currentEfficiency = powerState != null && Math.abs(powerState) < threshold ? 0 : efficiencyState;
+    return { activeAverage, peak, energy, currentEfficiency, currentPower: powerState };
+  }
 
- _stat(label, value, detail) {
- return `<article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(detail)}</small></article>`;
- }
+  _render() {
+    if (!this._config || !this._hass) return;
+    const c = this._config;
+    const stats = this._stats();
+    this.shadowRoot.innerHTML = `
+      <style>${this._styles()}</style>
+      <ha-card>
+        <div class="shell">
+          <header>
+            <div class="identity"><div class="icon">⚡</div><div><h2>${escapeHtml(c.title)}</h2><p>${escapeHtml(c.subtitle)}</p></div></div>
+            <div class="status ${this._loading ? "loading" : ""}">${this._loading ? "Vernieuwen…" : `${c.hours_to_show} uur`}</div>
+          </header>
+          ${c.show_stats ? `<section class="stats">
+            ${this._stat("EFFICIËNTIE", Number.isFinite(stats.currentEfficiency) ? `${stats.currentEfficiency.toFixed(1)}%` : "--", "Actueel")}
+            ${this._stat("ACTIEF GEMIDDELDE", Number.isFinite(stats.activeAverage) ? `${stats.activeAverage.toFixed(1)}%` : "--", `Boven ${c.power_threshold} W`)}
+            ${this._stat("ACCUVERMOGEN", formatPower(stats.currentPower), stats.currentPower >= 0 ? c.positive_label : c.negative_label)}
+            ${this._stat("PIEK / DOORZET", formatPower(stats.peak), formatEnergy(stats.energy))}
+          </section>` : ""}
+          ${this._error ? `<div class="warning">Historie kon niet worden geladen: ${escapeHtml(this._error)}</div>` : ""}
+          ${this._buckets.length ? this._chart(c) : `<div class="empty">${this._loading ? "Historie laden…" : "Geen historie beschikbaar."}</div>`}
+        </div>
+      </ha-card>`;
+    this._bindEvents();
+  }
 
- _chart(c) {
- const width = 720;
- const height = clamp(finite(c.chart_height) || 330, 260, 520);
- const pad = { left: 48, right: 48, top: 22, bottom: 32 };
- const gap = 34;
- const plotW = width - pad.left - pad.right;
- const available = height - pad.top - pad.bottom - gap;
- const efficiencyH = available * .57;
- const powerTop = pad.top + efficiencyH + gap;
- const powerH = available - efficiencyH;
- const first = this._buckets[0].start;
- const last = this._buckets.at(-1).end;
- const x = (time) => pad.left + ((time - first) / Math.max(1, last - first)) * plotW;
- const yEfficiency = (value) => pad.top + (1 - clamp(value, 0, 100) / 100) * efficiencyH;
- const peak = Math.max(100, ...this._buckets.map((bucket) => Math.abs(bucket.power || 0)));
- const yPower = (value) => powerTop + powerH / 2 - (value / peak) * (powerH / 2);
- const efficiencySegments = this._buckets.slice(1).map((bucket, index) => {
- const previous = this._buckets[index];
- if (!Number.isFinite(previous.efficiency) || !Number.isFinite(bucket.efficiency)) return "";
- const color = previous.active && bucket.active ? c.efficiency_color : c.inactive_color;
- return `<path d="M${x((previous.start + previous.end) / 2).toFixed(2)},${yEfficiency(previous.efficiency).toFixed(2)} L${x((bucket.start + bucket.end) / 2).toFixed(2)},${yEfficiency(bucket.efficiency).toFixed(2)}" fill="none" stroke="${escapeHtml(color)}" stroke-width="2.2" vector-effect="non-scaling-stroke"/>`;
- }).join("");
- const barWidth = Math.max(1, plotW / Math.max(1, this._buckets.length) * .78);
- const powerBars = this._buckets.map((bucket) => {
- if (!Number.isFinite(bucket.power)) return "";
- const center = x((bucket.start + bucket.end) / 2);
- const zero = yPower(0);
- const valueY = yPower(bucket.power);
- const color = bucket.power >= 0 ? c.charge_color : c.discharge_color;
- return `<rect x="${(center - barWidth / 2).toFixed(2)}" y="${Math.min(zero, valueY).toFixed(2)}" width="${barWidth.toFixed(2)}" height="${Math.max(1, Math.abs(zero - valueY)).toFixed(2)}" rx="1" fill="${escapeHtml(color)}" opacity=".72"/>`;
- }).join("");
- const grid = [0, 50, 100].map((value) => `<line class="grid" x1="${pad.left}" y1="${yEfficiency(value)}" x2="${width - pad.right}" y2="${yEfficiency(value)}"/><text class="axis" x="${pad.left - 8}" y="${yEfficiency(value) + 4}" text-anchor="end">${value}%</text>`).join("") +
- `<line class="grid" x1="${pad.left}" y1="${yPower(0)}" x2="${width - pad.right}" y2="${yPower(0)}"/><text class="axis" x="${width - pad.right + 8}" y="${powerTop + 4}">${formatPower(peak)}</text><text class="axis" x="${width - pad.right + 8}" y="${powerTop + powerH + 4}">-${formatPower(peak)}</text>`;
- const overlays = this._buckets.map((bucket, index) => `<rect class="hit ${index === this._selectedIndex ? "selected" : ""}" data-index="${index}" x="${x(bucket.start).toFixed(2)}" y="${pad.top}" width="${Math.max(2, x(bucket.end) - x(bucket.start)).toFixed(2)}" height="${(powerTop + powerH - pad.top).toFixed(2)}" tabindex="0" role="button"/>`).join("");
- const selected = this._buckets[this._selectedIndex ?? this._buckets.length - 1];
- const locale = this._hass.locale?.language || navigator.language || "nl-NL";
- const time = selected ? new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(selected.start)) : "--";
- return `<div class="chart-head"><div class="legend">${c.show_legend ? `<span><i style="background:${c.efficiency_color}"></i>Efficiëntie</span><span><i style="background:${c.charge_color}"></i>${escapeHtml(c.positive_label)}</span><span><i style="background:${c.discharge_color}"></i>${escapeHtml(c.negative_label)}</span>` : ""}</div><div class="selection">${escapeHtml(time)} · ${Number.isFinite(selected?.efficiency) ? `${selected.efficiency.toFixed(1)}%` : "--"} · ${formatPower(selected?.power)}</div></div>
- <div class="chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Victron efficiëntie en accuvermogen">${grid}${efficiencySegments}${powerBars}${overlays}</svg></div>`;
- }
+  _stat(label, value, detail) {
+    return `<article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(detail)}</small></article>`;
+  }
 
- _bindEvents() {
- this.shadowRoot.querySelectorAll("[data-index]").forEach((hit) => {
- const select = () => { this._selectedIndex = Number(hit.dataset.index); this._render(); };
- hit.addEventListener("pointerenter", select);
- hit.addEventListener("click", select);
- hit.addEventListener("keydown", (event) => {
- if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); }
- });
- });
- }
+  _chart(c) {
+    const width = 720;
+    const height = clamp(finite(c.chart_height) || 330, 260, 520);
+    const pad = { left: 48, right: 48, top: 22, bottom: 32 };
+    const gap = 34;
+    const plotW = width - pad.left - pad.right;
+    const available = height - pad.top - pad.bottom - gap;
+    const efficiencyH = available * 0.57;
+    const powerTop = pad.top + efficiencyH + gap;
+    const powerH = available - efficiencyH;
+    const first = this._buckets[0].start;
+    const last = this._buckets.at(-1).end;
+    const x = (time) => pad.left + ((time - first) / Math.max(1, last - first)) * plotW;
+    const yEfficiency = (value) => pad.top + (1 - clamp(value, 0, 100) / 100) * efficiencyH;
+    const peak = Math.max(100, ...this._buckets.map((bucket) => Math.abs(bucket.power || 0)));
+    const yPower = (value) => powerTop + powerH / 2 - (value / peak) * (powerH / 2);
 
- _styles() {
- return `
- :host { display:block; color:var(--primary-text-color,#f3f4f6); font-family:var(--paper-font-body1_-_font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif); }
- * { box-sizing:border-box; }
- ha-card { overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
- .shell { padding:22px; }
- header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
- .identity { display:flex; align-items:center; gap:13px; min-width:0; }
- .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:#fde047; background:rgba(250,204,21,.18); font-size:22px; }
- h2 { margin:0; font-size:18px; line-height:1.2; }
- p { margin:5px 0 0; color:var(--secondary-text-color,#9ca3af); font-size:13px; }
- .status { padding:7px 10px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:999px; color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
- .status.loading { color:#38bdf8; }
- .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin-top:20px; }
- .stats article { min-width:0; padding:13px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 45%,transparent); border-radius:15px; background:color-mix(in srgb,var(--secondary-background-color,#1f2937) 84%,transparent); }
- .stats span { display:block; color:var(--secondary-text-color,#9ca3af); font-size:9px; font-weight:800; letter-spacing:.04em; }
- .stats strong { display:block; margin:10px 0 7px; font-size:18px; white-space:nowrap; }
- .stats small { display:block; color:var(--secondary-text-color,#9ca3af); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
- .chart-head { display:flex; justify-content:space-between; gap:14px; align-items:center; margin-top:20px; }
- .legend { display:flex; flex-wrap:wrap; gap:8px 15px; color:var(--secondary-text-color,#9ca3af); font-size:11px; }
- .legend span { display:inline-flex; align-items:center; gap:6px; }
- .legend i { width:9px; height:9px; border-radius:3px; }
- .selection { color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
- .chart { margin-top:6px; }
- svg { display:block; width:100%; overflow:visible; }
- .grid { stroke:color-mix(in srgb,var(--divider-color,#64748b) 40%,transparent); stroke-width:1; vector-effect:non-scaling-stroke; }
- .axis { fill:var(--secondary-text-color,#9ca3af); font-size:10px; }
- .hit { fill:transparent; cursor:crosshair; outline:none; }
- .hit.selected { stroke:color-mix(in srgb,var(--primary-color,#38bdf8) 70%,transparent); stroke-width:1; }
- .warning { margin-top:14px; padding:11px 13px; border:1px solid rgba(251,146,60,.45); border-radius:12px; color:#fdba74; font-size:12px; }
- .empty { min-height:220px; display:grid; place-items:center; color:var(--secondary-text-color,#9ca3af); }
- @media (max-width:600px) { .shell{padding:18px 16px}.stats{grid-template-columns:repeat(2,1fr)}.chart-head{align-items:flex-start;flex-direction:column}.selection{white-space:normal} }
- `;
- }
- }
+    const efficiencySegments = this._buckets.slice(1).map((bucket, index) => {
+      const previous = this._buckets[index];
+      if (!Number.isFinite(previous.efficiency) || !Number.isFinite(bucket.efficiency)) return "";
+      const color = previous.active && bucket.active ? c.efficiency_color : c.inactive_color;
+      return `<path d="M${x((previous.start + previous.end) / 2).toFixed(2)},${yEfficiency(previous.efficiency).toFixed(2)} L${x((bucket.start + bucket.end) / 2).toFixed(2)},${yEfficiency(bucket.efficiency).toFixed(2)}" fill="none" stroke="${escapeHtml(color)}" stroke-width="2.2" vector-effect="non-scaling-stroke"/>`;
+    }).join("");
 
- registerCard({
- type: "victron-efficiency-card",
- element: VictronEfficiencyCard,
- name: "Victron MultiPlus-II Efficiëntie",
- description: "Efficiëntie en accuvermogen met tijdgewogen 5-minutenhistorie."
- });
- console.info(`%c VICTRON EFFICIENCY CARD v${VICTRON_EFFICIENCY_CARD_VERSION} `, "color:#07131f;background:#34d399;font-weight:700;padding:3px 6px;border-radius:4px");
- Object.assign(__exports, { VICTRON_EFFICIENCY_CARD_VERSION, VictronEfficiencyCard, aggregateHistory, timeWeightedAverage });
- return __exports;
+    const barWidth = Math.max(1, (plotW / Math.max(1, this._buckets.length)) * 0.78);
+    const powerBars = this._buckets.map((bucket) => {
+      if (!Number.isFinite(bucket.power)) return "";
+      const center = x((bucket.start + bucket.end) / 2);
+      const zero = yPower(0);
+      const valueY = yPower(bucket.power);
+      const color = bucket.power >= 0 ? c.charge_color : c.discharge_color;
+      return `<rect x="${(center - barWidth / 2).toFixed(2)}" y="${Math.min(zero, valueY).toFixed(2)}" width="${barWidth.toFixed(2)}" height="${Math.max(1, Math.abs(zero - valueY)).toFixed(2)}" rx="1" fill="${escapeHtml(color)}" opacity=".78"/>`;
+    }).join("");
+
+    const grid = [0, 50, 100].map((value) => `<line class="grid" x1="${pad.left}" y1="${yEfficiency(value)}" x2="${width - pad.right}" y2="${yEfficiency(value)}"/><text class="axis" x="${pad.left - 8}" y="${yEfficiency(value) + 4}" text-anchor="end">${value}%</text>`).join("") +
+      `<line class="grid" x1="${pad.left}" y1="${yPower(0)}" x2="${width - pad.right}" y2="${yPower(0)}"/><text class="axis" x="${width - pad.right + 8}" y="${powerTop + 4}">${formatPower(peak)}</text><text class="axis" x="${width - pad.right + 8}" y="${powerTop + powerH + 4}">-${formatPower(peak)}</text>`;
+
+    const overlays = this._buckets.map((bucket, index) => `<rect class="hit ${index === this._selectedIndex ? "selected" : ""}" data-index="${index}" x="${x(bucket.start).toFixed(2)}" y="${pad.top}" width="${Math.max(2, x(bucket.end) - x(bucket.start)).toFixed(2)}" height="${(powerTop + powerH - pad.top).toFixed(2)}" tabindex="0" role="button"/>`).join("");
+
+    const selected = this._buckets[this._selectedIndex ?? this._buckets.length - 1];
+    const locale = this._hass.locale?.language || navigator.language || "nl-NL";
+    const time = selected ? new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(selected.start)) : "--";
+
+    return `<div class="chart-head"><div class="legend">${c.show_legend ? `<span><i style="background:${c.efficiency_color}"></i>Efficiëntie</span><span><i style="background:${c.charge_color}"></i>${escapeHtml(c.positive_label)}</span><span><i style="background:${c.discharge_color}"></i>${escapeHtml(c.negative_label)}</span>` : ""}</div><div class="selection">${escapeHtml(time)} · ${Number.isFinite(selected?.efficiency) ? `${selected.efficiency.toFixed(1)}%` : "--"} · ${formatPower(selected?.power)}</div></div>
+      <div class="chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Victron efficiëntie en accuvermogen">${grid}${efficiencySegments}${powerBars}${overlays}</svg></div>`;
+  }
+
+  _bindEvents() {
+    this.shadowRoot.querySelectorAll("[data-index]").forEach((hit) => {
+      const select = () => { this._selectedIndex = Number(hit.dataset.index); this._render(); };
+      hit.addEventListener("pointerenter", select);
+      hit.addEventListener("click", select);
+      hit.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); }
+      });
+    });
+  }
+
+  _styles() {
+    return `
+      :host { display:block; color:var(--primary-text-color,#f3f4f6); font-family:var(--paper-font-body1_-_font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif); }
+      *, *::before, *::after { box-sizing:border-box; }
+      ha-card { overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
+      .shell { padding:22px; }
+      header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+      .identity { display:flex; align-items:center; gap:13px; min-width:0; }
+      .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:#fde047; background:rgba(250,204,21,.18); font-size:22px; }
+      h2 { margin:0; font-size:18px; line-height:1.2; }
+      p { margin:5px 0 0; color:var(--secondary-text-color,#9ca3af); font-size:13px; }
+      .status { padding:7px 10px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:999px; color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
+      .status.loading { color:#38bdf8; }
+      .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin-top:20px; }
+      .stats article { min-width:0; padding:13px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 45%,transparent); border-radius:15px; background:color-mix(in srgb,var(--secondary-background-color,#1f2937) 84%,transparent); }
+      .stats span { display:block; color:var(--secondary-text-color,#9ca3af); font-size:9px; font-weight:800; letter-spacing:.04em; }
+      .stats strong { display:block; margin:10px 0 7px; font-size:18px; white-space:nowrap; }
+      .stats small { display:block; color:var(--secondary-text-color,#9ca3af); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .chart-head { display:flex; justify-content:space-between; gap:14px; align-items:center; margin-top:20px; }
+      .legend { display:flex; flex-wrap:wrap; gap:8px 15px; color:var(--secondary-text-color,#9ca3af); font-size:11px; }
+      .legend span { display:inline-flex; align-items:center; gap:6px; }
+      .legend i { width:9px; height:9px; border-radius:3px; }
+      .selection { color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
+      .chart { margin-top:6px; }
+      svg { display:block; width:100%; height:auto; overflow:visible; }
+      .grid { stroke:color-mix(in srgb,var(--divider-color,#64748b) 40%,transparent); stroke-width:1; vector-effect:non-scaling-stroke; }
+      .axis { fill:var(--secondary-text-color,#9ca3af); font-size:10px; }
+      .hit { fill:transparent; cursor:crosshair; outline:none; }
+      .hit.selected { fill:color-mix(in srgb,var(--primary-color,#38bdf8) 12%,transparent); stroke:none; }
+      .warning { margin-top:14px; padding:11px 13px; border:1px solid rgba(251,146,60,.45); border-radius:12px; color:#fdba74; font-size:12px; }
+      .empty { min-height:220px; display:grid; place-items:center; color:var(--secondary-text-color,#9ca3af); }
+      @media (max-width:600px) { .shell{padding:18px 16px}.stats{grid-template-columns:repeat(2,1fr)}.chart-head{align-items:flex-start;flex-direction:column}.selection{white-space:normal} }
+    `;
+  }
+}
+
+registerCard({
+  type: "victron-efficiency-card",
+  element: VictronEfficiencyCard,
+  name: "Victron MultiPlus-II Efficiëntie",
+  description: "Efficiëntie en accuvermogen met tijdgewogen 5-minutenhistorie."
+});
+console.info(`%c VICTRON EFFICIENCY CARD v${VICTRON_EFFICIENCY_CARD_VERSION} `, "color:#07131f;background:#34d399;font-weight:700;padding:3px 6px;border-radius:4px");
+Object.assign(__exports, { VICTRON_EFFICIENCY_CARD_VERSION, VictronEfficiencyCard, aggregateHistory, timeWeightedAverage });
+return __exports;
   }
   };
   const __cache = new Map();

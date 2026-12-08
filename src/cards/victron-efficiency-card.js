@@ -1,6 +1,6 @@
 const __exports = {};
 const { registerCard } = __require("src/components/card-registry.js");
-const VICTRON_EFFICIENCY_CARD_VERSION = "1.3.2";
+const { VERSION: VICTRON_EFFICIENCY_CARD_VERSION } = __require("src/version.js");
 
 function finite(value) {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
@@ -326,7 +326,7 @@ class VictronEfficiencyCard extends HTMLElement {
   _styles() {
     return `
       :host { display:block; color:var(--primary-text-color,#f3f4f6); font-family:var(--paper-font-body1_-_font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif); }
-      * { box-sizing:border-box; }
+      *, *::before, *::after { box-sizing:border-box; }
       ha-card { overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
       .shell { padding:22px; }
       header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
