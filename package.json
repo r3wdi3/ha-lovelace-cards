@@ -1,6 +1,6 @@
 {
   "name": "ha-lovelace-cards",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "private": true,
   "type": "module",
   "description": "Modular Home Assistant Lovelace energy cards",
