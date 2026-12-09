@@ -56,8 +56,23 @@ class ZonneplanPriceCard extends HTMLElement {
   }
 
   set hass(value) {
+    const previous = this._hass;
+    const entityId = this._config?.entity;
+    const previousEntity = entityId ? previous?.states?.[entityId] : null;
+    const nextEntity = entityId ? value?.states?.[entityId] : null;
+    const localeChanged = Boolean(previous) && (
+      previous.language !== value?.language ||
+      previous.locale?.language !== value?.locale?.language ||
+      previous.locale?.number_format !== value?.locale?.number_format ||
+      previous.locale?.time_format !== value?.locale?.time_format
+    );
     this._hass = value;
-    this.requestRender();
+    // Home Assistant replaces `hass` very frequently, also when unrelated
+    // entities change. Rebuilding the shadow DOM during a mouse click removes
+    // the pressed target before `click` fires. Only repaint when this card's
+    // entity or locale actually changed; local interactions request their own
+    // render.
+    if (!previous || previousEntity !== nextEntity || localeChanged) this.requestRender();
   }
 
   getCardSize() { return 7; }
@@ -185,7 +200,7 @@ class ZonneplanPriceCard extends HTMLElement {
     const disabled = !tomorrowAvailable;
     const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
     return `
-      <div class="day-selector" role="group" aria-label="Selecteer dag">
+      <div class="day-selector ${tomorrowAvailable ? "tomorrow-available" : "tomorrow-unavailable"}" role="group" aria-label="Selecteer dag">
         <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
         <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
           data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
@@ -241,7 +256,9 @@ class ZonneplanPriceCard extends HTMLElement {
     const ySpan = yMax - yMin || 1;
     const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
     const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
-    const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * 0.80);
+    const intervalSlotWidth = (c.intervalMinutes / 1440) * plotW;
+    const intervalWidth = Math.max(1.5, intervalSlotWidth * 0.80);
+    const hitWidth = Math.max(4, intervalSlotWidth);
     const baseline = y(Math.max(0, yMin));
     const target = selectedQuarter ? this.roundPrice(selectedQuarter.price, c.decimals) : null;
 
@@ -265,7 +282,11 @@ class ZonneplanPriceCard extends HTMLElement {
       const isEligible = Boolean(selectedQuarter && !isSelected && pointPrice <= target);
       const isDimmed = Boolean(selectedQuarter && !isSelected && pointPrice > target);
       const classes = ["price-bar", isSelected ? "selected" : "", isEligible ? "eligible" : "", isDimmed ? "dimmed" : ""].filter(Boolean).join(" ");
-      return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+      const hitX = x(point.start);
+      return `<g class="quarter-column">
+        <rect class="${classes}" aria-hidden="true" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"></rect>
+        <rect class="quarter-hit" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${hitX.toFixed(2)}" y="${pad.top}" width="${hitWidth.toFixed(2)}" height="${plotH}"><title>${escapeHtml(tip)}</title></rect>
+      </g>`;
     }).join("");
 
     const barePoints = points.filter((p) => Number.isFinite(p.bare));
@@ -297,7 +318,8 @@ class ZonneplanPriceCard extends HTMLElement {
       this._showBare = toggle.checked;
       this.requestRender();
     });
-    this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
+    const clear = this.shadowRoot.querySelector(".quarter-clear");
+    this.bindImmediateAction(clear, () => {
       this._selectedQuarterKey = null;
       this._onlyLaterWindows = false;
       this.requestRender();
@@ -313,13 +335,28 @@ class ZonneplanPriceCard extends HTMLElement {
         if (!nextKey) this._onlyLaterWindows = false;
         this.requestRender();
       };
-      bar.addEventListener("click", select);
+      this.bindImmediateAction(bar, select);
       bar.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           select();
         }
       });
+    });
+  }
+
+  bindImmediateAction(element, action) {
+    if (!element) return;
+    element.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      action();
+    });
+    // Keyboard and assistive-technology activation produces a click with
+    // detail 0. Pointer-generated clicks are intentionally ignored because
+    // the action already ran on pointerdown.
+    element.addEventListener("click", (event) => {
+      if (event.detail === 0) action();
     });
   }
 
@@ -415,6 +452,10 @@ class ZonneplanPriceCard extends HTMLElement {
 
   priceStyle() {
     return `
+      .day-selector { --day-toggle-accent: #f2bd4f; }
+      .day-selector.tomorrow-available .day-button.selected { color: #111827; background: var(--day-toggle-accent); box-shadow: 0 5px 16px color-mix(in srgb, var(--day-toggle-accent) 24%, transparent); }
+      .day-selector.tomorrow-unavailable .day-button.selected { color: var(--primary-text-color, #f8fafc); background: color-mix(in srgb, #94a3b8 28%, transparent); box-shadow: none; }
+      .day-selector .day-button.unavailable { opacity: .38; cursor: not-allowed; }
       .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 22px; }
       .stat { container-type: inline-size; min-width: 0; overflow: hidden; min-height: 113px; padding: 14px 12px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
       .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
@@ -433,8 +474,9 @@ class ZonneplanPriceCard extends HTMLElement {
       .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
       .bare-toggle input:focus-visible + i { outline: 2px solid var(--primary-color, #38bdf8); outline-offset: 2px; }
       .chart-wrap svg { display: block; width: 100%; height: auto; }
-      .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
-      .price-bar:hover, .price-bar:focus-visible { opacity: 1; filter: brightness(1.18); }
+      .price-bar { pointer-events: none; opacity: .88; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
+      .quarter-hit { fill: transparent; cursor: pointer; pointer-events: all; outline: none; touch-action: manipulation; }
+      .quarter-column:hover .price-bar, .quarter-column:focus-within .price-bar { opacity: 1; filter: brightness(1.18); }
       .price-bar.eligible { opacity: 1; filter: saturate(1.15) brightness(1.06); }
       .price-bar.dimmed { opacity: .22; filter: grayscale(.85) saturate(.35); }
       .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 1.5; paint-order: stroke; filter: brightness(1.22); }
@@ -447,7 +489,7 @@ class ZonneplanPriceCard extends HTMLElement {
       .quarter-later-toggle:hover, .quarter-later-toggle:focus-visible { border-color: var(--primary-color, #38bdf8); outline: none; }
       .quarter-prices { text-align: right; white-space: nowrap; }
       .quarter-prices b { font-size: 17px; }
-      .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
+      .quarter-clear { width: 36px; height: 36px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 22px; line-height: 1; touch-action: manipulation; }
       .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
       .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
       .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
