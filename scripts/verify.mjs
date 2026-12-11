@@ -72,14 +72,22 @@ const context = {
 context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(bundle, context);
-for (const type of ["opwek-forecast-card", "zonneplan-price-card", "zonneplan-sustainability-card", "victron-efficiency-card"]) {
+
+const expectedCards = [
+  "opwek-forecast-card",
+  "zonneplan-price-card",
+  "zonneplan-sustainability-card",
+  "victron-efficiency-card",
+  "energy-flow-card"
+];
+for (const type of expectedCards) {
   assert.ok(registered.has(type), `${type} was not registered`);
 }
-assert.equal(context.window.customCards.length, 4, "Exactly four cards must be exposed in the picker");
+assert.equal(context.window.customCards.length, expectedCards.length, `Exactly ${expectedCards.length} cards must be exposed in the picker`);
 
 const priceSource = read("src/cards/zonneplan-price-card.js");
-for (const required of ["data-quarter-key", "selectedQuarterPanel", "cheapestWindow", "quarter-clear", "cheapBlockQuarters"]) {
-  assert.ok(priceSource.includes(required), `Missing quarter-selection feature: ${required}`);
+for (const required of ["data-quarter-key", "selectedQuarterPanel", "cheapestWindow", "quarter-clear", "cheapBlockQuarters", "glowIntensity"]) {
+  assert.ok(priceSource.includes(required), `Missing price-card feature: ${required}`);
 }
 globalThis.HTMLElement = HTMLElementStub;
 const priceFactory = new Function("__require", priceSource);
@@ -109,7 +117,11 @@ if (typeof priceCard.roundPrice === "function" && typeof priceCard.matchingWindo
   assert.ok(win.rangesText.length > 0);
 }
 
+const sustainabilitySource = read("src/cards/zonneplan-sustainability-card.js");
+assert.ok(sustainabilitySource.includes("glowIntensity"), "Missing sustainability-card feature: glowIntensity");
+
 const victronSource = read("src/cards/victron-efficiency-card.js");
+assert.ok(victronSource.includes("glow_intensity"), "Missing victron-card feature: glow_intensity");
 const victronFactory = new Function("__require", victronSource);
 const victronExports = victronFactory((id) => {
   if (id === "src/components/card-registry.js") return { registerCard() {} };
@@ -126,6 +138,16 @@ assert.equal(exactThreshold[0].active, true);
 assert.equal(exactThreshold[0].efficiency, 88);
 const active = victronExports.aggregateHistory([{ time: 0, value: 91 }], [{ time: 0, value: 500 }], 0, 300000, 5, 50);
 assert.equal(active[0].efficiency, 91, "Active efficiency must be retained");
+
+const energyFlowSource = read("src/cards/energy-flow-card.js");
+assert.ok(energyFlowSource.includes("glow_intensity"), "Missing energy-flow-card feature: glow_intensity");
+const energyFlowFactory = new Function("__require", energyFlowSource);
+const energyFlowExports = energyFlowFactory((id) => {
+  if (id === "src/components/card-registry.js") return { registerCard() {} };
+  if (id === "src/version.js") return { VERSION: pkg.version };
+  throw new Error(`Unexpected dependency ${id}`);
+});
+assert.ok(typeof energyFlowExports.EnergyFlowCard === "function");
 
 const hacs = JSON.parse(read("hacs.json"));
 assert.equal(typeof hacs.name, "string");
@@ -147,4 +169,4 @@ assert.match(workflow, /actions\/setup-node@v5/);
 assert.match(workflow, /node-version: 24/);
 assert.match(workflow, /gh release upload/);
 
-console.log(`Verified v${pkg.version}: syntax, src/version.js, 4 registrations, quarter interaction, Victron aggregation, and release workflow.`);
+console.log(`Verified v${pkg.version}: syntax, src/version.js, ${expectedCards.length} registrations, quarter interaction, Victron aggregation, and release workflow.`);

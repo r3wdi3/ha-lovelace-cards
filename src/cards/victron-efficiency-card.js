@@ -21,6 +21,19 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
+function hexToRgb(color, fallback) {
+  const raw = String(color ?? "").trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!match) return fallback;
+  const hex = match[1].length === 3
+    ? match[1].split("").map((ch) => ch + ch).join("")
+    : match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
+}
+
 function formatPower(value) {
   if (!Number.isFinite(value)) return "--";
   if (Math.abs(value) >= 1000) return `${(value / 1000).toFixed(2)} kW`;
@@ -134,7 +147,8 @@ class VictronEfficiencyCard extends HTMLElement {
       hours_to_show: 24,
       aggregation_minutes: 5,
       power_threshold: 50,
-      refresh_interval: 60
+      refresh_interval: 60,
+      glow_intensity: 0.32
     };
   }
 
@@ -142,6 +156,7 @@ class VictronEfficiencyCard extends HTMLElement {
     if (!config?.efficiency_entity || !config?.power_entity) {
       throw new Error("Victron efficiency card: efficiency_entity en power_entity zijn verplicht.");
     }
+    const rawGlow = finite(config.glow_intensity);
     this._config = {
       title: "Victron MultiPlus-II Efficiëntie",
       subtitle: "Omvormer & accu · 5-minutenwaarden",
@@ -158,7 +173,8 @@ class VictronEfficiencyCard extends HTMLElement {
       negative_label: "Ontladen",
       show_legend: true,
       show_stats: true,
-      ...config
+      ...config,
+      glow_intensity: rawGlow == null ? 0.32 : clamp(rawGlow, 0, 1)
     };
     this._selectedIndex = null;
     this._restartTimer();
@@ -236,13 +252,27 @@ class VictronEfficiencyCard extends HTMLElement {
     return { activeAverage, peak, energy, currentEfficiency, currentPower: powerState };
   }
 
+  _glow(c, stats) {
+    const base = c.glow_intensity ?? 0.32;
+    const threshold = Math.max(0, finite(c.power_threshold) ?? 50);
+    const power = stats.currentPower;
+    if (Number.isFinite(power) && power >= threshold) {
+      return { rgb: hexToRgb(c.charge_color, "56, 189, 248"), alpha: +base.toFixed(3) };
+    }
+    if (Number.isFinite(power) && power <= -threshold) {
+      return { rgb: hexToRgb(c.discharge_color, "129, 140, 248"), alpha: +base.toFixed(3) };
+    }
+    return { rgb: hexToRgb(c.inactive_color, "100, 116, 139"), alpha: +(base * 0.68).toFixed(3) };
+  }
+
   _render() {
     if (!this._config || !this._hass) return;
     const c = this._config;
     const stats = this._stats();
+    const glow = this._glow(c, stats);
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
-      <ha-card>
+      <ha-card style="--glow-rgb:${glow.rgb};--glow-alpha:${glow.alpha}">
         <div class="shell">
           <header>
             <div class="identity"><div class="icon">⚡</div><div><h2>${escapeHtml(c.title)}</h2><p>${escapeHtml(c.subtitle)}</p></div></div>
@@ -327,14 +357,15 @@ class VictronEfficiencyCard extends HTMLElement {
     return `
       :host { display:block; color:var(--primary-text-color,#f3f4f6); font-family:var(--paper-font-body1_-_font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif); }
       *, *::before, *::after { box-sizing:border-box; }
-      ha-card { overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
-      .shell { padding:22px; }
+      ha-card { position:relative; isolation:isolate; overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
+      ha-card::before { content:""; position:absolute; inset:0; pointer-events:none; z-index:0; background:radial-gradient(320px circle at 32px 32px, rgba(var(--glow-rgb, 56, 189, 248), var(--glow-alpha, 0.32)) 0%, rgba(var(--glow-rgb, 56, 189, 248), calc(var(--glow-alpha, 0.32) * 0.35)) 38%, transparent 72%); }
+      .shell { position:relative; z-index:1; padding:22px; }
       header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
       .identity { display:flex; align-items:center; gap:13px; min-width:0; }
-      .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:#fde047; background:rgba(250,204,21,.18); font-size:22px; }
+      .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:rgb(var(--glow-rgb, 56, 189, 248)); background:rgba(var(--glow-rgb, 56, 189, 248),.16); border:1px solid rgba(var(--glow-rgb, 56, 189, 248),.32); font-size:22px; }
       h2 { margin:0; font-size:18px; line-height:1.2; }
       p { margin:5px 0 0; color:var(--secondary-text-color,#9ca3af); font-size:13px; }
-      .status { padding:7px 10px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:999px; color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
+      .status { padding:7px 10px; border:1px solid rgba(var(--glow-rgb, 100, 116, 139),.32); border-radius:999px; background:rgba(var(--glow-rgb, 100, 116, 139),.10); color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
       .status.loading { color:#38bdf8; }
       .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin-top:20px; }
       .stats article { min-width:0; padding:13px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 45%,transparent); border-radius:15px; background:color-mix(in srgb,var(--secondary-background-color,#1f2937) 84%,transparent); }

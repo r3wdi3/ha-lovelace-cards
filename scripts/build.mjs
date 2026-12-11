@@ -17,7 +17,8 @@ const modules = [
   "src/cards/opwek-forecast-card.js",
   "src/cards/zonneplan-price-card.js",
   "src/cards/zonneplan-sustainability-card.js",
-  "src/cards/victron-efficiency-card.js"
+  "src/cards/victron-efficiency-card.js",
+  "src/cards/energy-flow-card.js"
 ];
 
 const factories = [

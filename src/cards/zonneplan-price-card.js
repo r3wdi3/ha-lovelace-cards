@@ -25,6 +25,23 @@ function finiteNumberOrNull(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function hexToRgb(color, fallback) {
+  const raw = String(color ?? "").trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!match) return fallback;
+  const hex = match[1].length === 3
+    ? match[1].split("").map((ch) => ch + ch).join("")
+    : match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
+}
+
 class ZonneplanPriceCard extends HTMLElement {
   constructor() {
     super();
@@ -48,7 +65,12 @@ class ZonneplanPriceCard extends HTMLElement {
 
   setConfig(config) {
     if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
-    this._config = normalizePriceConfig(config);
+    const normalized = normalizePriceConfig(config);
+    const rawGlow = finiteNumberOrNull(config.glow_intensity ?? normalized.glow_intensity);
+    this._config = {
+      ...normalized,
+      glowIntensity: rawGlow == null ? 0.32 : clamp(rawGlow, 0, 1),
+    };
     this._showBare = this._config.barePriceDefault;
     this._selectedQuarterKey = null;
     this._onlyLaterWindows = false;
@@ -110,6 +132,21 @@ class ZonneplanPriceCard extends HTMLElement {
     return Math.round(value * factor) / factor;
   }
 
+  glowForCategory(category, c) {
+    const base = c?.glowIntensity ?? 0.32;
+    const fallbacks = {
+      cheap: "34, 197, 94",
+      normal: "56, 189, 248",
+      high: "245, 158, 11",
+      expensive: "239, 68, 68",
+    };
+    if (!category || !fallbacks[category]) {
+      return { rgb: "100, 116, 139", alpha: +(base * 0.62).toFixed(3) };
+    }
+    const rgb = hexToRgb(c.colors?.[category], fallbacks[category]);
+    return { rgb, alpha: +base.toFixed(3) };
+  }
+
   render() {
     if (!this._config || !this._hass) return;
     const c = this._config;
@@ -137,6 +174,7 @@ class ZonneplanPriceCard extends HTMLElement {
     const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
     const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
     const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
+    const glow = this.glowForCategory(currentCategory, c);
     const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
     const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
     const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
@@ -145,11 +183,11 @@ class ZonneplanPriceCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>${BASE_STYLE}${this.priceStyle()}</style>
-      <ha-card>
+      <ha-card style="--glow-rgb:${glow.rgb};--glow-alpha:${glow.alpha}">
         <div class="shell">
           <div class="header">
             <div class="identity">
-              <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
+              <div class="icon price-icon" aria-hidden="true">${SYMBOLS.lightning}</div>
               <div class="titles">
                 <div class="title">${escapeHtml(c.title)}</div>
                 <div class="subtitle">${escapeHtml(c.subtitle)}</div>
@@ -456,9 +494,13 @@ class ZonneplanPriceCard extends HTMLElement {
       .day-selector.tomorrow-available .day-button.selected { color: #111827; background: var(--day-toggle-accent); box-shadow: 0 5px 16px color-mix(in srgb, var(--day-toggle-accent) 24%, transparent); }
       .day-selector.tomorrow-unavailable .day-button.selected { color: var(--primary-text-color, #f8fafc); background: color-mix(in srgb, #94a3b8 28%, transparent); box-shadow: none; }
       .day-selector .day-button.unavailable { opacity: .38; cursor: not-allowed; }
+      ha-card { position: relative; isolation: isolate; overflow: hidden; }
+      ha-card::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(320px circle at 32px 32px, rgba(var(--glow-rgb, 56, 189, 248), var(--glow-alpha, 0.32)) 0%, rgba(var(--glow-rgb, 56, 189, 248), calc(var(--glow-alpha, 0.32) * 0.35)) 38%, transparent 72%); }
+      .shell { position: relative; z-index: 1; }
+      .price-icon { color: rgb(var(--glow-rgb, 56, 189, 248)); background: rgba(var(--glow-rgb, 56, 189, 248), .16); border: 1px solid rgba(var(--glow-rgb, 56, 189, 248), .32); }
       .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 22px; }
       .stat { container-type: inline-size; min-width: 0; overflow: hidden; min-height: 113px; padding: 14px 12px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
-      .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
+      .stat.current { border-color: rgba(var(--glow-rgb, 236, 72, 153), .42); background: rgba(var(--glow-rgb, 236, 72, 153), .12); }
       .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(13px, 14.5cqi, 22px); line-height: 1.05; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

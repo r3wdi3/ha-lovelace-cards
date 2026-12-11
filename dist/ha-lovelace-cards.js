@@ -1,25 +1,26 @@
-/* Home Assistant Energy Cards v1.4.3 | generated file: edit src/, not dist/ */
+/* Home Assistant Energy Cards v1.5.0 | generated file: edit src/, not dist/ */
 (() => {
   "use strict";
   const __modules = {
-  "src/version.js": () => ({ VERSION: "1.4.3" }),
+  "src/version.js": () => ({ VERSION: "1.5.0" }),
   "src/index.js": (__require) => {
- const __exports = {};
- /**
+const __exports = {};
+/**
  * HA Lovelace Cards bundle entry point.
  * Add each new card here; the build produces one HACS-friendly file.
  */
- __require("src/cards/opwek-forecast-card.js");
- __require("src/cards/zonneplan-price-card.js");
- __require("src/cards/zonneplan-sustainability-card.js");
- __require("src/cards/victron-efficiency-card.js");
- const { ZONNEPLAN_CARD_VERSION } = __require("src/constants/zonneplan.js");
- console.info(
- `%c HOME ASSISTANT ENERGY CARDS %c v${ZONNEPLAN_CARD_VERSION} `,
- "color:#07131f;background:#22d3ee;font-weight:700;padding:3px 6px;border-radius:4px 0 0 4px",
- "color:#e5e7eb;background:#334155;font-weight:700;padding:3px 6px;border-radius:0 4px 4px 0",
- );
- return __exports;
+__require("src/cards/opwek-forecast-card.js");
+__require("src/cards/zonneplan-price-card.js");
+__require("src/cards/zonneplan-sustainability-card.js");
+__require("src/cards/victron-efficiency-card.js");
+__require("src/cards/energy-flow-card.js");
+const { ZONNEPLAN_CARD_VERSION } = __require("src/constants/zonneplan.js");
+console.info(
+  "%c HOME ASSISTANT ENERGY CARDS %c v" + ZONNEPLAN_CARD_VERSION + " ",
+  "color:#07131f;background:#22d3ee;font-weight:700;padding:3px 6px;border-radius:4px 0 0 4px",
+  "color:#e5e7eb;background:#334155;font-weight:700;padding:3px 6px;border-radius:0 4px 4px 0",
+);
+return __exports;
   },
   "src/components/card-registry.js": (__require) => {
  const __exports = {};
@@ -1310,6 +1311,23 @@ function finiteNumberOrNull(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function hexToRgb(color, fallback) {
+  const raw = String(color ?? "").trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!match) return fallback;
+  const hex = match[1].length === 3
+    ? match[1].split("").map((ch) => ch + ch).join("")
+    : match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
+}
+
 class ZonneplanPriceCard extends HTMLElement {
   constructor() {
     super();
@@ -1333,7 +1351,12 @@ class ZonneplanPriceCard extends HTMLElement {
 
   setConfig(config) {
     if (!config?.entity) throw new Error("Zonneplan price card: 'entity' is required.");
-    this._config = normalizePriceConfig(config);
+    const normalized = normalizePriceConfig(config);
+    const rawGlow = finiteNumberOrNull(config.glow_intensity ?? normalized.glow_intensity);
+    this._config = {
+      ...normalized,
+      glowIntensity: rawGlow == null ? 0.32 : clamp(rawGlow, 0, 1),
+    };
     this._showBare = this._config.barePriceDefault;
     this._selectedQuarterKey = null;
     this._onlyLaterWindows = false;
@@ -1341,8 +1364,23 @@ class ZonneplanPriceCard extends HTMLElement {
   }
 
   set hass(value) {
+    const previous = this._hass;
+    const entityId = this._config?.entity;
+    const previousEntity = entityId ? previous?.states?.[entityId] : null;
+    const nextEntity = entityId ? value?.states?.[entityId] : null;
+    const localeChanged = Boolean(previous) && (
+      previous.language !== value?.language ||
+      previous.locale?.language !== value?.locale?.language ||
+      previous.locale?.number_format !== value?.locale?.number_format ||
+      previous.locale?.time_format !== value?.locale?.time_format
+    );
     this._hass = value;
-    this.requestRender();
+    // Home Assistant replaces `hass` very frequently, also when unrelated
+    // entities change. Rebuilding the shadow DOM during a mouse click removes
+    // the pressed target before `click` fires. Only repaint when this card's
+    // entity or locale actually changed; local interactions request their own
+    // render.
+    if (!previous || previousEntity !== nextEntity || localeChanged) this.requestRender();
   }
 
   getCardSize() { return 7; }
@@ -1380,6 +1418,21 @@ class ZonneplanPriceCard extends HTMLElement {
     return Math.round(value * factor) / factor;
   }
 
+  glowForCategory(category, c) {
+    const base = c?.glowIntensity ?? 0.32;
+    const fallbacks = {
+      cheap: "34, 197, 94",
+      normal: "56, 189, 248",
+      high: "245, 158, 11",
+      expensive: "239, 68, 68",
+    };
+    if (!category || !fallbacks[category]) {
+      return { rgb: "100, 116, 139", alpha: +(base * 0.62).toFixed(3) };
+    }
+    const rgb = hexToRgb(c.colors?.[category], fallbacks[category]);
+    return { rgb, alpha: +base.toFixed(3) };
+  }
+
   render() {
     if (!this._config || !this._hass) return;
     const c = this._config;
@@ -1407,6 +1460,7 @@ class ZonneplanPriceCard extends HTMLElement {
     const minimum = points.length ? points.reduce((a, b) => b.price < a.price ? b : a) : null;
     const maximum = points.length ? points.reduce((a, b) => b.price > a.price ? b : a) : null;
     const currentCategory = Number.isFinite(currentValue) ? priceCategory(currentValue, c.limits) : null;
+    const glow = this.glowForCategory(currentCategory, c);
     const fmt = (value) => Number.isFinite(value) ? `${SYMBOLS.euro}${value.toFixed(c.decimals)}/kWh` : "--";
     const range = (p) => p ? `${formatTime(p.start, locale, c.timeZone)}${SYMBOLS.dash}${formatTime(p.end, locale, c.timeZone)}` : "--";
     const categoryLabel = currentCategory ? this.categoryLabel(currentCategory) : "Geen data";
@@ -1415,11 +1469,11 @@ class ZonneplanPriceCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>${BASE_STYLE}${this.priceStyle()}</style>
-      <ha-card>
+      <ha-card style="--glow-rgb:${glow.rgb};--glow-alpha:${glow.alpha}">
         <div class="shell">
           <div class="header">
             <div class="identity">
-              <div class="icon" aria-hidden="true">${SYMBOLS.lightning}</div>
+              <div class="icon price-icon" aria-hidden="true">${SYMBOLS.lightning}</div>
               <div class="titles">
                 <div class="title">${escapeHtml(c.title)}</div>
                 <div class="subtitle">${escapeHtml(c.subtitle)}</div>
@@ -1470,7 +1524,7 @@ class ZonneplanPriceCard extends HTMLElement {
     const disabled = !tomorrowAvailable;
     const explanation = disabled ? "Morgenprijzen zijn nog niet beschikbaar" : "Toon morgen";
     return `
-      <div class="day-selector" role="group" aria-label="Selecteer dag">
+      <div class="day-selector ${tomorrowAvailable ? "tomorrow-available" : "tomorrow-unavailable"}" role="group" aria-label="Selecteer dag">
         <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
         <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}"
           data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""}
@@ -1526,7 +1580,9 @@ class ZonneplanPriceCard extends HTMLElement {
     const ySpan = yMax - yMin || 1;
     const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
     const y = (value) => pad.top + (1 - (value - yMin) / ySpan) * plotH;
-    const intervalWidth = Math.max(1.5, (c.intervalMinutes / 1440) * plotW * 0.80);
+    const intervalSlotWidth = (c.intervalMinutes / 1440) * plotW;
+    const intervalWidth = Math.max(1.5, intervalSlotWidth * 0.80);
+    const hitWidth = Math.max(4, intervalSlotWidth);
     const baseline = y(Math.max(0, yMin));
     const target = selectedQuarter ? this.roundPrice(selectedQuarter.price, c.decimals) : null;
 
@@ -1550,7 +1606,11 @@ class ZonneplanPriceCard extends HTMLElement {
       const isEligible = Boolean(selectedQuarter && !isSelected && pointPrice <= target);
       const isDimmed = Boolean(selectedQuarter && !isSelected && pointPrice > target);
       const classes = ["price-bar", isSelected ? "selected" : "", isEligible ? "eligible" : "", isDimmed ? "dimmed" : ""].filter(Boolean).join(" ");
-      return `<rect class="${classes}" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"><title>${escapeHtml(tip)}</title></rect>`;
+      const hitX = x(point.start);
+      return `<g class="quarter-column">
+        <rect class="${classes}" aria-hidden="true" x="${xx.toFixed(2)}" y="${yy.toFixed(2)}" width="${intervalWidth.toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${escapeHtml(color)}"></rect>
+        <rect class="quarter-hit" data-quarter-key="${escapeHtml(key)}" role="button" tabindex="0" aria-label="${escapeHtml(tip)}" x="${hitX.toFixed(2)}" y="${pad.top}" width="${hitWidth.toFixed(2)}" height="${plotH}"><title>${escapeHtml(tip)}</title></rect>
+      </g>`;
     }).join("");
 
     const barePoints = points.filter((p) => Number.isFinite(p.bare));
@@ -1582,7 +1642,8 @@ class ZonneplanPriceCard extends HTMLElement {
       this._showBare = toggle.checked;
       this.requestRender();
     });
-    this.shadowRoot.querySelector(".quarter-clear")?.addEventListener("click", () => {
+    const clear = this.shadowRoot.querySelector(".quarter-clear");
+    this.bindImmediateAction(clear, () => {
       this._selectedQuarterKey = null;
       this._onlyLaterWindows = false;
       this.requestRender();
@@ -1598,13 +1659,28 @@ class ZonneplanPriceCard extends HTMLElement {
         if (!nextKey) this._onlyLaterWindows = false;
         this.requestRender();
       };
-      bar.addEventListener("click", select);
+      this.bindImmediateAction(bar, select);
       bar.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           select();
         }
       });
+    });
+  }
+
+  bindImmediateAction(element, action) {
+    if (!element) return;
+    element.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      action();
+    });
+    // Keyboard and assistive-technology activation produces a click with
+    // detail 0. Pointer-generated clicks are intentionally ignored because
+    // the action already ran on pointerdown.
+    element.addEventListener("click", (event) => {
+      if (event.detail === 0) action();
     });
   }
 
@@ -1700,9 +1776,17 @@ class ZonneplanPriceCard extends HTMLElement {
 
   priceStyle() {
     return `
+      .day-selector { --day-toggle-accent: #f2bd4f; }
+      .day-selector.tomorrow-available .day-button.selected { color: #111827; background: var(--day-toggle-accent); box-shadow: 0 5px 16px color-mix(in srgb, var(--day-toggle-accent) 24%, transparent); }
+      .day-selector.tomorrow-unavailable .day-button.selected { color: var(--primary-text-color, #f8fafc); background: color-mix(in srgb, #94a3b8 28%, transparent); box-shadow: none; }
+      .day-selector .day-button.unavailable { opacity: .38; cursor: not-allowed; }
+      ha-card { position: relative; isolation: isolate; overflow: hidden; }
+      ha-card::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(320px circle at 32px 32px, rgba(var(--glow-rgb, 56, 189, 248), var(--glow-alpha, 0.32)) 0%, rgba(var(--glow-rgb, 56, 189, 248), calc(var(--glow-alpha, 0.32) * 0.35)) 38%, transparent 72%); }
+      .shell { position: relative; z-index: 1; }
+      .price-icon { color: rgb(var(--glow-rgb, 56, 189, 248)); background: rgba(var(--glow-rgb, 56, 189, 248), .16); border: 1px solid rgba(var(--glow-rgb, 56, 189, 248), .32); }
       .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 22px; }
       .stat { container-type: inline-size; min-width: 0; overflow: hidden; min-height: 113px; padding: 14px 12px; border: 1px solid var(--zp-border); border-radius: 16px; background: var(--zp-panel); }
-      .stat.current { background: color-mix(in srgb, var(--accent-color, #ec4899) 14%, var(--zp-panel)); }
+      .stat.current { border-color: rgba(var(--glow-rgb, 236, 72, 153), .42); background: rgba(var(--glow-rgb, 236, 72, 153), .12); }
       .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(13px, 14.5cqi, 22px); line-height: 1.05; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1718,8 +1802,9 @@ class ZonneplanPriceCard extends HTMLElement {
       .bare-toggle input:checked + i::after { left: 16px; background: var(--primary-color, #38bdf8); }
       .bare-toggle input:focus-visible + i { outline: 2px solid var(--primary-color, #38bdf8); outline-offset: 2px; }
       .chart-wrap svg { display: block; width: 100%; height: auto; }
-      .price-bar { cursor: pointer; opacity: .88; outline: none; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
-      .price-bar:hover, .price-bar:focus-visible { opacity: 1; filter: brightness(1.18); }
+      .price-bar { pointer-events: none; opacity: .88; transition: opacity .15s ease, filter .15s ease, stroke-width .15s ease; }
+      .quarter-hit { fill: transparent; cursor: pointer; pointer-events: all; outline: none; touch-action: manipulation; }
+      .quarter-column:hover .price-bar, .quarter-column:focus-within .price-bar { opacity: 1; filter: brightness(1.18); }
       .price-bar.eligible { opacity: 1; filter: saturate(1.15) brightness(1.06); }
       .price-bar.dimmed { opacity: .22; filter: grayscale(.85) saturate(.35); }
       .price-bar.selected { opacity: 1; stroke: var(--primary-text-color, #fff); stroke-width: 1.5; paint-order: stroke; filter: brightness(1.22); }
@@ -1732,7 +1817,7 @@ class ZonneplanPriceCard extends HTMLElement {
       .quarter-later-toggle:hover, .quarter-later-toggle:focus-visible { border-color: var(--primary-color, #38bdf8); outline: none; }
       .quarter-prices { text-align: right; white-space: nowrap; }
       .quarter-prices b { font-size: 17px; }
-      .quarter-clear { width: 30px; height: 30px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
+      .quarter-clear { width: 36px; height: 36px; border: 1px solid var(--zp-border); border-radius: 10px; color: var(--zp-muted); background: transparent; cursor: pointer; font-size: 22px; line-height: 1; touch-action: manipulation; }
       .quarter-clear:hover, .quarter-clear:focus-visible { color: var(--primary-text-color, #fff); border-color: var(--primary-color, #38bdf8); outline: none; }
       .cheapest { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 13px; margin-top: 15px; padding: 14px 15px; border: 1px solid rgba(34, 197, 94, .48); border-radius: 16px; background: rgba(6, 78, 59, .18); }
       .cheapest-icon { width: 35px; height: 35px; border-radius: 12px; display: grid; place-items: center; color: #4ade80; background: rgba(34, 197, 94, .18); font-size: 20px; font-weight: 800; }
@@ -1766,182 +1851,221 @@ Object.assign(__exports, { ZonneplanPriceCard });
 return __exports;
   },
   "src/cards/zonneplan-sustainability-card.js": (__require) => {
- const __exports = {};
- const { registerCard } = __require("src/components/card-registry.js");
- const { DAY_EVENT } = __require("src/constants/zonneplan.js");
- const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
- const {
- dayKey,
- escapeHtml,
- forecastHasDay,
- formatDay,
- localeFor,
- minuteOfDay,
- normalizeSustainabilityConfig,
- sustainabilityPoints,
- tomorrowKey,
- } = __require("src/utils/zonneplan.js");
- class ZonneplanSustainabilityCard extends HTMLElement {
- constructor() {
- super();
- this.attachShadow({ mode: "open" });
- this._hass = null;
- this._config = null;
- this._selectedDay = "today";
- this._renderQueued = false;
- this._syncHandler = (event) => {
- if (!this._config || event.detail?.syncId !== this._config.syncId) return;
- this._selectedDay = event.detail.day === "tomorrow" ? "tomorrow" : "today";
- this.requestRender();
- };
- }
- 
- setConfig(config) {
- if (!config?.entity) throw new Error("Zonneplan sustainability card: 'entity' is required.");
- this._config = normalizeSustainabilityConfig(config);
- this.requestRender();
- }
- 
- set hass(value) {
- this._hass = value;
- this.requestRender();
- }
- 
- getCardSize() { return 4; }
- 
- connectedCallback() {
- window.addEventListener(DAY_EVENT, this._syncHandler);
- this.requestRender();
- }
- 
- disconnectedCallback() {
- window.removeEventListener(DAY_EVENT, this._syncHandler);
- }
- 
- requestRender() {
- if (this._renderQueued) return;
- this._renderQueued = true;
- requestAnimationFrame(() => {
- this._renderQueued = false;
- this.render();
- });
- }
- 
- selectDay(day, tomorrowAvailable) {
- if (day === "tomorrow" && !tomorrowAvailable) return;
- this._selectedDay = day;
- window.dispatchEvent(new CustomEvent(DAY_EVENT, {
- detail: { syncId: this._config.syncId, day }
- }));
- this.requestRender();
- }
- 
- render() {
- if (!this._config || !this._hass) return;
- const c = this._config;
- const entity = this._hass.states?.[c.entity];
- const all = sustainabilityPoints(entity, c);
- const now = new Date();
- const today = dayKey(now, c.timeZone);
- const tomorrow = tomorrowKey(now, c.timeZone);
- const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
- const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
- const tomorrowAvailable = forecastHasDay(
- entity,
- c.forecastAttribute,
- c.startPath,
- tomorrow,
- c.timeZone
- );
- if (this._selectedDay === "tomorrow" && !tomorrowAvailable) this._selectedDay = "today";
- const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
- const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
- const locale = localeFor(this._hass, c.locale);
- const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
- const average = points.length ? points.reduce((sum, p) => sum + p.score, 0) / points.length : null;
- const peak = points.length ? Math.max(...points.map((p) => p.score)) : null;
- 
- this.shadowRoot.innerHTML = `
- <style>${BASE_STYLE}${this.sustainabilityStyle()}</style>
- <ha-card>
- <div class="shell">
- <div class="header">
- <div class="identity">
- <div class="icon sustainability-icon" aria-hidden="true">%</div>
- <div class="titles">
- <div class="title">${escapeHtml(c.title)}</div>
- <div class="subtitle">${escapeHtml(c.subtitle)}</div>
- </div>
- </div>
- ${c.showDaySelector ? this.daySelector(tomorrowAvailable) : `<div class="summary"><strong>${average == null ? "--" : `${average.toFixed(0)}%`}</strong><span>gemiddeld</span></div>`}
- </div>
- <div class="sustainability-meta">
- <div class="chart-heading">${escapeHtml(formatDay(dayDate, locale, c.timeZone))}</div>
- <span>Piek: ${peak == null ? "--" : `${peak.toFixed(0)}%`}</span>
- </div>
- ${points.length ? this.sustainabilityChart(points, c) : `<div class="empty"><div><strong>Geen duurzaamheidsgegevens</strong>De score verschijnt zodra Zonneplan data publiceert.</div></div>`}
- </div>
- </ha-card>`;
- 
- this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
- button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
- });
- }
- 
- daySelector(tomorrowAvailable) {
- const disabled = !tomorrowAvailable;
- return `
- <div class="day-selector" role="group" aria-label="Selecteer dag">
- <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
- <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}" data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""} title="${disabled ? "Morgendata is nog niet beschikbaar" : "Toon morgen"}">Morgen</button>
- </div>`;
- }
- 
- sustainabilityChart(points, c) {
- const width = 720;
- const height = c.chartHeight;
- const pad = { left: 43, right: 8, top: 12, bottom: 30 };
- const plotW = width - pad.left - pad.right;
- const plotH = height - pad.top - pad.bottom;
- const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
- const y = (value) => pad.top + (1 - value / 100) * plotH;
- const line = points.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.score).toFixed(2)}`).join(" ");
- const firstX = x(points[0].start).toFixed(2);
- const lastX = x(points.at(-1).start).toFixed(2);
- const baseY = (pad.top + plotH).toFixed(2);
- const area = `${line} L${lastX},${baseY} L${firstX},${baseY} Z`;
- const grid = [100, 75, 50, 25, 0].map((value) => {
- const yy = y(value);
- return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}"/><text class="axis-label" x="${pad.left - 8}" y="${yy + 4}" text-anchor="end">${value}%</text>`;
- }).join("");
- const ticks = [0, 6, 12, 18, 24].map((hour, index) => {
- const xx = pad.left + hour / 24 * plotW;
- const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
- return `<text class="axis-label" x="${xx}" y="${height - 7}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
- }).join("");
- return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Duurzaamheid per kwartier">${grid}<path d="${area}" fill="${escapeHtml(c.color)}" fill-opacity="${c.fillOpacity}"/><path d="${line}" fill="none" stroke="${escapeHtml(c.color)}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>${ticks}</svg></div>`;
- }
- 
- sustainabilityStyle() {
- return `
- .sustainability-icon { color: #67e8f9; background: rgba(34, 211, 238, .15); font-size: 17px; font-weight: 850; }
- .summary { text-align: right; }
- .summary strong { display: block; font-size: 22px; line-height: 1; }
- .summary span { display: block; margin-top: 5px; color: var(--zp-muted); font-size: 11px; }
- .sustainability-meta { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
- .sustainability-meta > span { padding-bottom: 7px; color: var(--zp-muted); font-size: 11px; }
- `;
- }
- }
- 
- registerCard({
- type: "zonneplan-sustainability-card",
- element: ZonneplanSustainabilityCard,
- name: "Zonneplan Duurzaamheid",
- description: "Duurzaamheidsscore van de Zonneplan-forecast.",
- });
- Object.assign(__exports, { ZonneplanSustainabilityCard });
- return __exports;
+const __exports = {};
+const { registerCard } = __require("src/components/card-registry.js");
+const { DAY_EVENT } = __require("src/constants/zonneplan.js");
+const { BASE_STYLE } = __require("src/styles/zonneplan-base-style.js");
+const {
+  dayKey,
+  escapeHtml,
+  forecastHasDay,
+  formatDay,
+  localeFor,
+  minuteOfDay,
+  normalizeSustainabilityConfig,
+  sustainabilityPoints,
+  tomorrowKey,
+} = __require("src/utils/zonneplan.js");
+
+function finiteNumberOrNull(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+class ZonneplanSustainabilityCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._selectedDay = "today";
+    this._renderQueued = false;
+    this._syncHandler = (event) => {
+      if (!this._config || event.detail?.syncId !== this._config.syncId) return;
+      this._selectedDay = event.detail.day === "tomorrow" ? "tomorrow" : "today";
+      this.requestRender();
+    };
+  }
+
+  setConfig(config) {
+    if (!config?.entity) throw new Error("Zonneplan sustainability card: 'entity' is required.");
+    const normalized = normalizeSustainabilityConfig(config);
+    const rawGlow = finiteNumberOrNull(config.glow_intensity ?? normalized.glow_intensity);
+    this._config = {
+      ...normalized,
+      glowIntensity: rawGlow == null ? 0.32 : clamp(rawGlow, 0, 1),
+    };
+    this.requestRender();
+  }
+
+  set hass(value) {
+    this._hass = value;
+    this.requestRender();
+  }
+
+  getCardSize() { return 4; }
+
+  connectedCallback() {
+    window.addEventListener(DAY_EVENT, this._syncHandler);
+    this.requestRender();
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener(DAY_EVENT, this._syncHandler);
+  }
+
+  requestRender() {
+    if (this._renderQueued) return;
+    this._renderQueued = true;
+    requestAnimationFrame(() => {
+      this._renderQueued = false;
+      this.render();
+    });
+  }
+
+  selectDay(day, tomorrowAvailable) {
+    if (day === "tomorrow" && !tomorrowAvailable) return;
+    this._selectedDay = day;
+    window.dispatchEvent(new CustomEvent(DAY_EVENT, {
+      detail: { syncId: this._config.syncId, day }
+    }));
+    this.requestRender();
+  }
+
+  glowForScore(score) {
+    const base = this._config?.glowIntensity ?? 0.32;
+    if (!Number.isFinite(score)) return { rgb: "100, 116, 139", alpha: +(base * 0.62).toFixed(3) };
+    if (score >= 70) return { rgb: "34, 211, 238", alpha: +base.toFixed(3) };
+    if (score >= 40) return { rgb: "56, 189, 248", alpha: +(base * 0.88).toFixed(3) };
+    return { rgb: "148, 163, 184", alpha: +(base * 0.68).toFixed(3) };
+  }
+
+  render() {
+    if (!this._config || !this._hass) return;
+    const c = this._config;
+    const entity = this._hass.states?.[c.entity];
+    const all = sustainabilityPoints(entity, c);
+    const now = new Date();
+    const today = dayKey(now, c.timeZone);
+    const tomorrow = tomorrowKey(now, c.timeZone);
+    const todayPoints = all.filter((p) => dayKey(p.start, c.timeZone) === today);
+    const tomorrowPoints = all.filter((p) => dayKey(p.start, c.timeZone) === tomorrow);
+    const tomorrowAvailable = forecastHasDay(
+      entity,
+      c.forecastAttribute,
+      c.startPath,
+      tomorrow,
+      c.timeZone
+    );
+    if (this._selectedDay === "tomorrow" && !tomorrowAvailable) this._selectedDay = "today";
+    const selectedKey = this._selectedDay === "tomorrow" ? tomorrow : today;
+    const points = this._selectedDay === "tomorrow" ? tomorrowPoints : todayPoints;
+    const locale = localeFor(this._hass, c.locale);
+    const dayDate = points[0]?.start || new Date(`${selectedKey}T12:00:00`);
+    const average = points.length ? points.reduce((sum, p) => sum + p.score, 0) / points.length : null;
+    const peak = points.length ? Math.max(...points.map((p) => p.score)) : null;
+
+    const nowMs = now.getTime();
+    const activePoint = this._selectedDay === "today"
+      ? points.find((p, idx) => {
+          const start = p.start.getTime();
+          const end = points[idx + 1]?.start?.getTime() ?? (start + 900000);
+          return nowMs >= start && nowMs < end;
+        })
+      : null;
+    const glow = this.glowForScore(activePoint?.score ?? average);
+
+    this.shadowRoot.innerHTML = `
+      <style>${BASE_STYLE}${this.sustainabilityStyle()}</style>
+      <ha-card style="--glow-rgb:${glow.rgb};--glow-alpha:${glow.alpha}">
+        <div class="shell">
+          <div class="header">
+            <div class="identity">
+              <div class="icon sustainability-icon" aria-hidden="true">%</div>
+              <div class="titles">
+                <div class="title">${escapeHtml(c.title)}</div>
+                <div class="subtitle">${escapeHtml(c.subtitle)}</div>
+              </div>
+            </div>
+            ${c.showDaySelector ? this.daySelector(tomorrowAvailable) : `<div class="summary"><strong>${average == null ? "--" : `${average.toFixed(0)}%`}</strong><span>gemiddeld</span></div>`}
+          </div>
+          <div class="sustainability-meta">
+            <div class="chart-heading">${escapeHtml(formatDay(dayDate, locale, c.timeZone))}</div>
+            <span>Piek: ${peak == null ? "--" : `${peak.toFixed(0)}%`}</span>
+          </div>
+          ${points.length ? this.sustainabilityChart(points, c) : `<div class="empty"><div><strong>Geen duurzaamheidsgegevens</strong>De score verschijnt zodra Zonneplan data publiceert.</div></div>`}
+        </div>
+      </ha-card>`;
+
+    this.shadowRoot.querySelectorAll("[data-day]").forEach((button) => {
+      button.addEventListener("click", () => this.selectDay(button.dataset.day, tomorrowAvailable));
+    });
+  }
+
+  daySelector(tomorrowAvailable) {
+    const disabled = !tomorrowAvailable;
+    return `
+      <div class="day-selector" role="group" aria-label="Selecteer dag">
+        <button class="day-button ${this._selectedDay === "today" ? "selected" : ""}" data-day="today" type="button">Vandaag</button>
+        <button class="day-button ${this._selectedDay === "tomorrow" ? "selected" : ""} ${disabled ? "unavailable" : ""}" data-day="tomorrow" type="button" ${disabled ? "disabled aria-disabled=\"true\"" : ""} title="${disabled ? "Morgendata is nog niet beschikbaar" : "Toon morgen"}">Morgen</button>
+      </div>`;
+  }
+
+  sustainabilityChart(points, c) {
+    const width = 720;
+    const height = c.chartHeight;
+    const pad = { left: 43, right: 8, top: 12, bottom: 30 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const x = (date) => pad.left + (minuteOfDay(date, c.timeZone) / 1440) * plotW;
+    const y = (value) => pad.top + (1 - value / 100) * plotH;
+    const line = points.map((p, i) => `${i ? "L" : "M"}${x(p.start).toFixed(2)},${y(p.score).toFixed(2)}`).join(" ");
+    const firstX = x(points[0].start).toFixed(2);
+    const lastX = x(points.at(-1).start).toFixed(2);
+    const baseY = (pad.top + plotH).toFixed(2);
+    const area = `${line} L${lastX},${baseY} L${firstX},${baseY} Z`;
+    const grid = [100, 75, 50, 25, 0].map((value) => {
+      const yy = y(value);
+      return `<line class="grid-line" x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}"/><text class="axis-label" x="${pad.left - 8}" y="${yy + 4}" text-anchor="end">${value}%</text>`;
+    }).join("");
+    const ticks = [0, 6, 12, 18, 24].map((hour, index) => {
+      const xx = pad.left + hour / 24 * plotW;
+      const anchor = index === 0 ? "start" : index === 4 ? "end" : "middle";
+      return `<text class="axis-label" x="${xx}" y="${height - 7}" text-anchor="${anchor}">${String(hour).padStart(2, "0")}:00</text>`;
+    }).join("");
+    return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Duurzaamheid per kwartier">${grid}<path d="${area}" fill="${escapeHtml(c.color)}" fill-opacity="${c.fillOpacity}"/><path d="${line}" fill="none" stroke="${escapeHtml(c.color)}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>${ticks}</svg></div>`;
+  }
+
+  sustainabilityStyle() {
+    return `
+      ha-card { position: relative; isolation: isolate; overflow: hidden; }
+      ha-card::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(320px circle at 32px 32px, rgba(var(--glow-rgb, 34, 211, 238), var(--glow-alpha, 0.32)) 0%, rgba(var(--glow-rgb, 34, 211, 238), calc(var(--glow-alpha, 0.32) * 0.35)) 38%, transparent 72%); }
+      .shell { position: relative; z-index: 1; }
+      .sustainability-icon { color: rgb(var(--glow-rgb, 103, 232, 249)); background: rgba(var(--glow-rgb, 34, 211, 238), .16); border: 1px solid rgba(var(--glow-rgb, 34, 211, 238), .32); font-size: 17px; font-weight: 850; }
+      .summary { text-align: right; }
+      .summary strong { display: block; font-size: 22px; line-height: 1; }
+      .summary span { display: block; margin-top: 5px; color: var(--zp-muted); font-size: 11px; }
+      .sustainability-meta { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+      .sustainability-meta > span { padding-bottom: 7px; color: var(--zp-muted); font-size: 11px; }
+    `;
+  }
+}
+
+registerCard({
+  type: "zonneplan-sustainability-card",
+  element: ZonneplanSustainabilityCard,
+  name: "Zonneplan Duurzaamheid",
+  description: "Duurzaamheidsscore van de Zonneplan-forecast.",
+});
+Object.assign(__exports, { ZonneplanSustainabilityCard });
+return __exports;
   },
   "src/cards/victron-efficiency-card.js": (__require) => {
 const __exports = {};
@@ -1965,6 +2089,19 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function hexToRgb(color, fallback) {
+  const raw = String(color ?? "").trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!match) return fallback;
+  const hex = match[1].length === 3
+    ? match[1].split("").map((ch) => ch + ch).join("")
+    : match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
 }
 
 function formatPower(value) {
@@ -2080,7 +2217,8 @@ class VictronEfficiencyCard extends HTMLElement {
       hours_to_show: 24,
       aggregation_minutes: 5,
       power_threshold: 50,
-      refresh_interval: 60
+      refresh_interval: 60,
+      glow_intensity: 0.32
     };
   }
 
@@ -2088,6 +2226,7 @@ class VictronEfficiencyCard extends HTMLElement {
     if (!config?.efficiency_entity || !config?.power_entity) {
       throw new Error("Victron efficiency card: efficiency_entity en power_entity zijn verplicht.");
     }
+    const rawGlow = finite(config.glow_intensity);
     this._config = {
       title: "Victron MultiPlus-II Efficiëntie",
       subtitle: "Omvormer & accu · 5-minutenwaarden",
@@ -2104,7 +2243,8 @@ class VictronEfficiencyCard extends HTMLElement {
       negative_label: "Ontladen",
       show_legend: true,
       show_stats: true,
-      ...config
+      ...config,
+      glow_intensity: rawGlow == null ? 0.32 : clamp(rawGlow, 0, 1)
     };
     this._selectedIndex = null;
     this._restartTimer();
@@ -2182,13 +2322,27 @@ class VictronEfficiencyCard extends HTMLElement {
     return { activeAverage, peak, energy, currentEfficiency, currentPower: powerState };
   }
 
+  _glow(c, stats) {
+    const base = c.glow_intensity ?? 0.32;
+    const threshold = Math.max(0, finite(c.power_threshold) ?? 50);
+    const power = stats.currentPower;
+    if (Number.isFinite(power) && power >= threshold) {
+      return { rgb: hexToRgb(c.charge_color, "56, 189, 248"), alpha: +base.toFixed(3) };
+    }
+    if (Number.isFinite(power) && power <= -threshold) {
+      return { rgb: hexToRgb(c.discharge_color, "129, 140, 248"), alpha: +base.toFixed(3) };
+    }
+    return { rgb: hexToRgb(c.inactive_color, "100, 116, 139"), alpha: +(base * 0.68).toFixed(3) };
+  }
+
   _render() {
     if (!this._config || !this._hass) return;
     const c = this._config;
     const stats = this._stats();
+    const glow = this._glow(c, stats);
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
-      <ha-card>
+      <ha-card style="--glow-rgb:${glow.rgb};--glow-alpha:${glow.alpha}">
         <div class="shell">
           <header>
             <div class="identity"><div class="icon">⚡</div><div><h2>${escapeHtml(c.title)}</h2><p>${escapeHtml(c.subtitle)}</p></div></div>
@@ -2273,14 +2427,15 @@ class VictronEfficiencyCard extends HTMLElement {
     return `
       :host { display:block; color:var(--primary-text-color,#f3f4f6); font-family:var(--paper-font-body1_-_font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif); }
       *, *::before, *::after { box-sizing:border-box; }
-      ha-card { overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
-      .shell { padding:22px; }
+      ha-card { position:relative; isolation:isolate; overflow:hidden; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:var(--ha-card-border-radius,24px); background:var(--ha-card-background,var(--card-background-color,#111827)); }
+      ha-card::before { content:""; position:absolute; inset:0; pointer-events:none; z-index:0; background:radial-gradient(320px circle at 32px 32px, rgba(var(--glow-rgb, 56, 189, 248), var(--glow-alpha, 0.32)) 0%, rgba(var(--glow-rgb, 56, 189, 248), calc(var(--glow-alpha, 0.32) * 0.35)) 38%, transparent 72%); }
+      .shell { position:relative; z-index:1; padding:22px; }
       header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
       .identity { display:flex; align-items:center; gap:13px; min-width:0; }
-      .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:#fde047; background:rgba(250,204,21,.18); font-size:22px; }
+      .icon { display:grid; place-items:center; width:43px; height:43px; flex:0 0 43px; border-radius:14px; color:rgb(var(--glow-rgb, 56, 189, 248)); background:rgba(var(--glow-rgb, 56, 189, 248),.16); border:1px solid rgba(var(--glow-rgb, 56, 189, 248),.32); font-size:22px; }
       h2 { margin:0; font-size:18px; line-height:1.2; }
       p { margin:5px 0 0; color:var(--secondary-text-color,#9ca3af); font-size:13px; }
-      .status { padding:7px 10px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 52%,transparent); border-radius:999px; color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
+      .status { padding:7px 10px; border:1px solid rgba(var(--glow-rgb, 100, 116, 139),.32); border-radius:999px; background:rgba(var(--glow-rgb, 100, 116, 139),.10); color:var(--secondary-text-color,#9ca3af); font-size:11px; white-space:nowrap; }
       .status.loading { color:#38bdf8; }
       .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin-top:20px; }
       .stats article { min-width:0; padding:13px; border:1px solid color-mix(in srgb,var(--divider-color,#64748b) 45%,transparent); border-radius:15px; background:color-mix(in srgb,var(--secondary-background-color,#1f2937) 84%,transparent); }
@@ -2313,6 +2468,861 @@ registerCard({
 });
 console.info(`%c VICTRON EFFICIENCY CARD v${VICTRON_EFFICIENCY_CARD_VERSION} `, "color:#07131f;background:#34d399;font-weight:700;padding:3px 6px;border-radius:4px");
 Object.assign(__exports, { VICTRON_EFFICIENCY_CARD_VERSION, VictronEfficiencyCard, aggregateHistory, timeWeightedAverage });
+return __exports;
+  },
+  "src/cards/energy-flow-card.js": (__require) => {
+const __exports = {};
+const { registerCard } = __require("src/components/card-registry.js");
+const { VERSION: ENERGY_FLOW_CARD_VERSION } = __require("src/version.js");
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const DISCONNECTED_STATES = new Set([
+  "",
+  "off",
+  "false",
+  "0",
+  "none",
+  "unavailable",
+  "unknown",
+  "disconnected",
+  "unplugged",
+  "no_ev_connected",
+  "not_connected",
+]);
+
+function num(v, fallback = 0) {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return fallback;
+  const cleaned = String(v).replace(",", ".").replace(/[^\d.+-]/g, "").trim();
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp(v, min, max) {
+  return Math.min(max, Math.max(min, v));
+}
+
+function parseGlowIntensity(value, fallback = 0.32) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? clamp(n, 0, 1) : fallback;
+}
+
+function fmtPower(watts) {
+  const abs = Math.abs(watts);
+  if (abs >= 1000) return `${(abs / 1000).toFixed(1)} kW`;
+  return `${Math.round(abs)} W`;
+}
+
+function esc(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+class EnergyFlowCard extends HTMLElement {
+  setConfig(config) {
+    this._config = {
+      title: "Live Energiebalans",
+      subtitle: "Net · Zon · Accu · Huis",
+      clickable_entities: true,
+      display_zero_lines: true,
+      use_new_flow_rate_model: true,
+      show_battery_kpis: true,
+      efficiency_min_power_w: 50,
+      cell_imbalance_warn_mv: 15,
+      cell_imbalance_alert_mv: 50,
+      ...config,
+      glow_intensity: parseGlowIntensity(config?.glow_intensity, 0.32),
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._update();
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  _state(entityId) {
+    if (!this._hass || !entityId) return null;
+    return this._hass.states[entityId] ?? null;
+  }
+
+  _val(entityId, fallback = 0) {
+    const s = this._state(entityId);
+    if (!s || s.state === "unavailable" || s.state === "unknown") return fallback;
+    return num(s.state, fallback);
+  }
+
+  _isConnected(cfg) {
+    if (!cfg?.connected_entity) return false;
+    const s = this._state(cfg.connected_entity);
+    if (!s) return false;
+    const state = String(s.state ?? "").trim().toLowerCase();
+    if (Array.isArray(cfg.connected_states) && cfg.connected_states.length > 0) {
+      return cfg.connected_states.map((v) => String(v).trim().toLowerCase()).includes(state);
+    }
+    if (Array.isArray(cfg.disconnected_states) && cfg.disconnected_states.length > 0) {
+      const customOff = cfg.disconnected_states.map((v) => String(v).trim().toLowerCase());
+      return state !== "" && state !== "unavailable" && state !== "unknown" && !customOff.includes(state);
+    }
+    return !DISCONNECTED_STATES.has(state);
+  }
+
+  _imbalanceMv(entityId) {
+    const s = this._state(entityId);
+    if (!s || s.state === "unavailable" || s.state === "unknown") return NaN;
+    const raw = num(s.state, NaN);
+    if (!Number.isFinite(raw)) return NaN;
+    const unit = String(s.attributes?.unit_of_measurement ?? "").trim().toLowerCase();
+    if (unit === "mv") return raw;
+    if (unit === "v") return raw * 1000;
+    return raw > 0 && raw < 1.0 ? raw * 1000 : raw;
+  }
+
+  _openMoreInfo(entityId) {
+    if (!this._config?.clickable_entities || !entityId) return;
+    this.dispatchEvent(
+      new CustomEvent("hass-more-info", {
+        bubbles: true,
+        composed: true,
+        detail: { entityId },
+      })
+    );
+  }
+
+  _socColor(soc) {
+    if (!Number.isFinite(soc)) return "var(--text)";
+    if (soc < 20) return "#f87171";
+    if (soc < 50) return "#fbbf24";
+    return "#34d399";
+  }
+
+  _effColor(eff) {
+    if (!Number.isFinite(eff)) return "#64748b";
+    if (eff >= 88) return "#34d399";
+    if (eff >= 80) return "#fbbf24";
+    return "#f87171";
+  }
+
+  _render() {
+    if (!this._config) return;
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          --bg: var(--ha-card-background, var(--card-background-color, #111827));
+          --surface: color-mix(in srgb, var(--secondary-background-color, #1f2937) 84%, transparent);
+          --surface-solid: var(--card-background-color, #161b22);
+          --border: color-mix(in srgb, var(--divider-color, #64748b) 52%, transparent);
+          --text: var(--primary-text-color, #f8fafc);
+          --muted: var(--secondary-text-color, #94a3b8);
+          --solar: #fbbf24;
+          --grid-in: #38bdf8;
+          --grid-out: #a78bfa;
+          --bat-in: #ec4899;
+          --bat-out: #34d399;
+          --home: #38bdf8;
+          --accent-rgb: 56, 189, 248;
+          --glow-alpha: 0.32;
+        }
+        ha-card {
+          position: relative;
+          container-type: inline-size;
+          background: var(--bg);
+          border: 1px solid var(--border);
+          border-radius: var(--ha-card-border-radius, 24px);
+          padding: 20px 22px 18px;
+          color: var(--text);
+          overflow: hidden;
+          isolation: isolate;
+        }
+        .ambient-glow {
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          z-index: 0;
+          background: radial-gradient(
+            320px circle at 32px 32px,
+            rgba(var(--accent-rgb), var(--glow-alpha)) 0%,
+            rgba(var(--accent-rgb), calc(var(--glow-alpha) * 0.35)) 38%,
+            transparent 72%
+          );
+          transition: opacity 400ms ease;
+        }
+        .header, .canvas-box, .kpi-grid, .footer {
+          position: relative;
+          z-index: 1;
+        }
+        .header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          margin-bottom: 14px;
+        }
+        .head-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
+        }
+        .icon-badge {
+          width: 43px;
+          height: 43px;
+          border-radius: 14px;
+          background: rgba(var(--accent-rgb), 0.16);
+          border: 1px solid rgba(var(--accent-rgb), 0.32);
+          color: rgb(var(--accent-rgb));
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          transition: background 300ms ease, border-color 300ms ease, color 300ms ease;
+        }
+        .icon-badge ha-icon { --mdc-icon-size: 22px; }
+        .titles h2 {
+          margin: 0;
+          font-size: 18px;
+          font-weight: 700;
+          line-height: 1.2;
+          letter-spacing: -0.01em;
+        }
+        .titles p {
+          margin: 2px 0 0;
+          font-size: 12.5px;
+          color: var(--muted);
+          line-height: 1.2;
+        }
+        .status-pill {
+          font-size: 11px;
+          font-weight: 700;
+          padding: 5px 11px;
+          border-radius: 999px;
+          background: rgba(var(--accent-rgb), 0.12);
+          color: var(--text);
+          border: 1px solid rgba(var(--accent-rgb), 0.32);
+          white-space: nowrap;
+          transition: background 300ms ease, border-color 300ms ease;
+        }
+        .canvas-box {
+          border: 1px solid var(--border);
+          border-radius: 16px;
+          background: color-mix(in srgb, var(--secondary-background-color, #1f2937) 42%, transparent);
+          padding: 22px 10px 24px;
+        }
+        .stage {
+          position: relative;
+          width: 100%;
+          aspect-ratio: 440 / 300;
+        }
+        svg.wires {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: visible;
+          pointer-events: none;
+          z-index: 1;
+        }
+        .wire {
+          fill: none;
+          stroke-width: 1.5;
+          stroke-linecap: round;
+          opacity: 0.45;
+          transition: opacity 200ms ease;
+        }
+        .wire.active { opacity: 0.95; }
+        .wire.hidden { display: none; }
+        .dot { r: 3.4; }
+        .node {
+          position: absolute;
+          transform: translate(-50%, -50%);
+          width: 80px;
+          height: 80px;
+          border-radius: 50%;
+          border: 2px solid var(--border);
+          background: var(--surface-solid);
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 1px;
+          cursor: pointer;
+          user-select: none;
+          box-sizing: border-box;
+          z-index: 2;
+          transition: opacity 200ms ease, border-style 200ms ease;
+        }
+        .node.small {
+          width: 66px;
+          height: 66px;
+        }
+        .node.connected-idle {
+          border-style: dashed;
+          opacity: 0.85;
+        }
+        .node .soc {
+          font-size: 10px;
+          font-weight: 800;
+          line-height: 1.05;
+        }
+        .node .val, .node .dir {
+          font-size: 11px;
+          font-weight: 700;
+          line-height: 1.15;
+          white-space: nowrap;
+        }
+        .node .dir-in { color: var(--grid-in); }
+        .node .dir-out { color: var(--grid-out); }
+        .node .bat-in { color: var(--bat-in); }
+        .node .bat-out { color: var(--bat-out); }
+        .node .sub {
+          font-size: 9.5px;
+          color: var(--muted);
+          line-height: 1.05;
+        }
+        .node .lbl {
+          position: absolute;
+          top: calc(100% + 5px);
+          font-size: 11px;
+          color: var(--muted);
+          white-space: nowrap;
+          max-width: 118px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .node.top-lbl .lbl {
+          top: auto;
+          bottom: calc(100% + 5px);
+        }
+        .n-grid { left: 15%; top: 50%; border-color: var(--grid-in); }
+        .n-solar { left: 50%; top: 18%; border-color: var(--solar); }
+        .n-home { left: 85%; top: 50%; border-color: var(--home); }
+        .n-battery { left: 50%; top: 82%; border-color: var(--bat-out); }
+        .n-slot-0 { left: 85%; top: 18%; }
+        .n-slot-1 { left: 85%; top: 82%; }
+        .node ha-icon { --mdc-icon-size: 18px; }
+
+        .kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 9px;
+          margin-top: 12px;
+        }
+        .kpi {
+          position: relative;
+          border-radius: 15px;
+          padding: 11px 12px 11px 14px;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          overflow: hidden;
+          cursor: pointer;
+          transition: background 180ms ease, border-color 180ms ease;
+        }
+        .kpi::before {
+          content: "";
+          position: absolute;
+          left: 0;
+          top: 9px;
+          bottom: 9px;
+          width: 3px;
+          border-radius: 0 3px 3px 0;
+          background: var(--kpi-accent, #38bdf8);
+        }
+        .kpi-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          margin-bottom: 4px;
+        }
+        .kpi-lbl {
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--muted);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .kpi-icon {
+          --mdc-icon-size: 15px;
+          color: var(--kpi-accent, #38bdf8);
+          flex-shrink: 0;
+        }
+        .kpi-val {
+          font-size: 17px;
+          font-weight: 700;
+          line-height: 1.15;
+          white-space: nowrap;
+        }
+        .kpi-sub {
+          margin-top: 3px;
+          font-size: 10px;
+          color: var(--muted);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .kpi.imb-ok {
+          --kpi-accent: #10b981;
+          border-color: rgba(16, 185, 129, 0.42);
+        }
+        .kpi.imb-warn {
+          --kpi-accent: #f97316;
+          background: rgba(249, 115, 22, 0.18);
+          border-color: #f97316;
+        }
+        .kpi.imb-alert {
+          --kpi-accent: #ef4444;
+          background: rgba(239, 68, 68, 0.24);
+          border-color: #ef4444;
+        }
+        .kpi.imb-alert .kpi-icon {
+          animation: imb-pulse 1.5s infinite ease-in-out;
+        }
+        @keyframes imb-pulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.35; transform: scale(0.9); }
+        }
+
+        .footer {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 14px;
+          margin-top: 12px;
+          padding: 0 2px;
+          font-size: 12px;
+          color: var(--muted);
+        }
+        .footer b {
+          color: var(--text);
+          font-weight: 700;
+          margin-left: 4px;
+        }
+
+        @container (max-width: 320px) {
+          .kpi-grid { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 600px) {
+          ha-card { padding: 18px 16px 16px; }
+          .node { width: 72px; height: 72px; }
+          .node.small { width: 58px; height: 58px; }
+        }
+      </style>
+      <ha-card>
+        <div class="ambient-glow"></div>
+        <div class="header">
+          <div class="head-left">
+            <div class="icon-badge"><ha-icon data-head-icon icon="mdi:home-lightning-bolt-outline"></ha-icon></div>
+            <div class="titles">
+              <h2>${esc(this._config.title)}</h2>
+              <p>${esc(this._config.subtitle)}</p>
+            </div>
+          </div>
+          <div class="status-pill" data-status>Live</div>
+        </div>
+
+        <div class="canvas-box">
+          <div class="stage">
+            <svg class="wires" viewBox="0 0 440 300">
+              <path id="p-solar-home" class="wire" vector-effect="non-scaling-stroke" stroke="var(--solar)" d="M 229 86 L 229 98 C 229 138 242 138 272 138 L 342 138" />
+              <path id="p-solar-grid" class="wire" vector-effect="non-scaling-stroke" stroke="var(--grid-out)" d="M 211 86 L 211 98 C 211 138 198 138 168 138 L 98 138" />
+              <path id="p-solar-bat" class="wire" vector-effect="non-scaling-stroke" stroke="var(--bat-in)" d="M 220 86 L 220 214" />
+              <path id="p-grid-home" class="wire" vector-effect="non-scaling-stroke" stroke="var(--grid-in)" d="M 98 150 L 342 150" />
+              <path id="p-bat-home" class="wire" vector-effect="non-scaling-stroke" stroke="var(--bat-out)" d="M 229 214 L 229 202 C 229 162 242 162 272 162 L 342 162" />
+              <path id="p-grid-bat" class="wire" vector-effect="non-scaling-stroke" stroke="var(--grid-out)" d="M 98 162 L 168 162 C 198 162 211 162 211 202 L 211 214" />
+              <path id="p-slot-0" class="wire hidden" vector-effect="non-scaling-stroke" stroke="#4caf50" d="M 374 118 L 374 82" />
+              <path id="p-slot-1" class="wire hidden" vector-effect="non-scaling-stroke" stroke="#ff9800" d="M 374 182 L 374 218" />
+            </svg>
+
+            <div class="node n-grid top-lbl" data-role="grid">
+              <ha-icon icon="mdi:transmission-tower"></ha-icon>
+              <div class="dir dir-out" data-grid-out>← 0 W</div>
+              <div class="dir dir-in" data-grid-in>→ 0 W</div>
+              <div class="lbl">Net</div>
+            </div>
+
+            <div class="node n-solar top-lbl" data-role="solar">
+              <ha-icon icon="mdi:solar-power"></ha-icon>
+              <div class="val" data-val="solar">0 W</div>
+              <div class="lbl">Zon</div>
+            </div>
+
+            <div class="node n-home" data-role="home">
+              <ha-icon icon="mdi:home"></ha-icon>
+              <div class="val" data-val="home">0 W</div>
+              <div class="lbl">Huis</div>
+            </div>
+
+            <div class="node n-battery" data-role="battery">
+              <div class="soc" data-soc="battery"></div>
+              <ha-icon icon="mdi:battery"></ha-icon>
+              <div class="dir bat-in" data-bat-in>↓ 0 W</div>
+              <div class="dir bat-out" data-bat-out>↑ 0 W</div>
+              <div class="lbl">Accu</div>
+            </div>
+
+            <div class="node small n-slot-0 top-lbl" data-role="slot0" style="display:none">
+              <ha-icon data-icon="slot0" icon="mdi:flash"></ha-icon>
+              <div class="val" data-val="slot0">0 W</div>
+              <div class="sub" data-sub="slot0"></div>
+              <div class="lbl" data-lbl="slot0"></div>
+            </div>
+
+            <div class="node small n-slot-1" data-role="slot1" style="display:none">
+              <ha-icon data-icon="slot1" icon="mdi:flash"></ha-icon>
+              <div class="val" data-val="slot1">0 W</div>
+              <div class="sub" data-sub="slot1"></div>
+              <div class="lbl" data-lbl="slot1"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid" data-kpi-grid style="display:none">
+          <div class="kpi" data-kpi="efficiency" style="--kpi-accent:#34d399">
+            <div class="kpi-head">
+              <span class="kpi-lbl">Efficiëntie</span>
+              <ha-icon class="kpi-icon" icon="mdi:gauge"></ha-icon>
+            </div>
+            <div class="kpi-val" data-kpi-val="efficiency">--</div>
+            <div class="kpi-sub" data-kpi-sub="efficiency">Stand-by</div>
+          </div>
+
+          <div class="kpi" data-kpi="voltage" style="--kpi-accent:#818cf8">
+            <div class="kpi-head">
+              <span class="kpi-lbl">Spanning</span>
+              <ha-icon class="kpi-icon" icon="mdi:current-dc"></ha-icon>
+            </div>
+            <div class="kpi-val" data-kpi-val="voltage">--</div>
+            <div class="kpi-sub" data-kpi-sub="voltage">DC-bus</div>
+          </div>
+
+          <div class="kpi imb-ok" data-kpi="imbalance">
+            <div class="kpi-head">
+              <span class="kpi-lbl">Onbalans</span>
+              <ha-icon class="kpi-icon" icon="mdi:delta"></ha-icon>
+            </div>
+            <div class="kpi-val" data-kpi-val="imbalance">--</div>
+            <div class="kpi-sub" data-kpi-sub="imbalance">Binnen marge</div>
+          </div>
+        </div>
+
+        <div class="footer">
+          <span>Zelfvoorziening <b data-foot-self>--</b></span>
+          <span>Net <b data-foot-grid>0 W</b></span>
+          <span data-foot-bat-wrap>Accu <b data-foot-bat>--</b></span>
+        </div>
+      </ha-card>
+    `;
+
+    this._syncDots();
+    this._update();
+  }
+
+  _syncDots() {
+    const svg = this.shadowRoot?.querySelector("svg.wires");
+    if (!svg) return;
+    svg.querySelectorAll(".dot").forEach((d) => d.remove());
+
+    const defs = [
+      ["p-solar-home", "var(--solar)", "sh"],
+      ["p-solar-grid", "var(--grid-out)", "sg"],
+      ["p-solar-bat", "var(--bat-in)", "sb"],
+      ["p-grid-home", "var(--grid-in)", "gh"],
+      ["p-bat-home", "var(--bat-out)", "bh"],
+      ["p-grid-bat", "var(--grid-out)", "gb"],
+      ["p-slot-0", "#4caf50", "s0"],
+      ["p-slot-1", "#ff9800", "s1"],
+    ];
+
+    for (const [pathId, fill, key] of defs) {
+      if (!svg.querySelector(`#${pathId}`)) continue;
+      const circle = document.createElementNS(SVG_NS, "circle");
+      circle.setAttribute("class", "dot");
+      circle.setAttribute("fill", fill);
+      circle.dataset.key = key;
+      const anim = document.createElementNS(SVG_NS, "animateMotion");
+      anim.setAttribute("dur", "2.2s");
+      anim.setAttribute("repeatCount", "indefinite");
+      const mpath = document.createElementNS(SVG_NS, "mpath");
+      mpath.setAttributeNS("http://www.w3.org/1999/xlink", "href", `#${pathId}`);
+      mpath.setAttribute("href", `#${pathId}`);
+      anim.appendChild(mpath);
+      circle.appendChild(anim);
+      circle.style.display = "none";
+      svg.appendChild(circle);
+    }
+  }
+
+  _setFlow(key, pathId, watts, reverse = false, color = null, forceHide = false) {
+    const path = this.shadowRoot?.querySelector(`#${pathId}`);
+    const dot = this.shadowRoot?.querySelector(`.dot[data-key="${key}"]`);
+    const showZero = this._config?.display_zero_lines !== false;
+    const active = !forceHide && Math.abs(watts) > 5;
+
+    if (path) {
+      path.classList.toggle("hidden", forceHide || (!active && !showZero));
+      path.classList.toggle("active", active);
+      if (color) path.setAttribute("stroke", color);
+    }
+    if (!dot) return;
+    if (color) dot.setAttribute("fill", color);
+    dot.style.display = active ? "" : "none";
+    const anim = dot.querySelector("animateMotion");
+    if (!anim || !active) return;
+
+    const dur = this._config?.use_new_flow_rate_model
+      ? Math.max(0.75, Math.min(4.5, 2400 / Math.max(150, Math.abs(watts))))
+      : 2.0;
+    anim.setAttribute("dur", `${dur.toFixed(2)}s`);
+    anim.setAttribute("keyPoints", reverse ? "1;0" : "0;1");
+    anim.setAttribute("keyTimes", "0;1");
+    anim.setAttribute("calcMode", "linear");
+  }
+
+  _update() {
+    if (!this.shadowRoot || !this._hass || !this._config) return;
+    const ents = this._config.entities || {};
+    const batCfg = ents.battery || {};
+
+    const gridW = this._val(ents.grid?.entity);
+    const solarW = Math.max(0, this._val(ents.solar?.entity));
+    const homeW = Math.max(0, this._val(ents.home?.entity));
+
+    const rawBatW = this._val(batCfg.entity);
+    const batCharge = batCfg.invert_state ? Math.max(0, rawBatW) : Math.max(0, -rawBatW);
+    const batDischarge = batCfg.invert_state ? Math.max(0, -rawBatW) : Math.max(0, rawBatW);
+
+    const gridImport = Math.max(0, gridW);
+    const gridExport = Math.max(0, -gridW);
+
+    const setText = (sel, txt) => {
+      const el = this.shadowRoot.querySelector(sel);
+      if (el) el.textContent = txt;
+    };
+
+    setText("[data-grid-out]", `← ${fmtPower(gridExport)}`);
+    setText("[data-grid-in]", `→ ${fmtPower(gridImport)}`);
+    setText('[data-val="solar"]', fmtPower(solarW));
+    setText('[data-val="home"]', fmtPower(homeW));
+    setText("[data-bat-in]", `↓ ${fmtPower(batCharge)}`);
+    setText("[data-bat-out]", `↑ ${fmtPower(batDischarge)}`);
+
+    const socRaw = batCfg.state_of_charge ? this._state(batCfg.state_of_charge)?.state : null;
+    const socNum = socRaw && socRaw !== "unavailable" && socRaw !== "unknown" ? num(socRaw, NaN) : NaN;
+    const socEl = this.shadowRoot.querySelector('[data-soc="battery"]');
+    if (socEl) {
+      if (Number.isFinite(socNum)) {
+        socEl.textContent = `${Math.round(socNum)}%`;
+        socEl.style.color = batCfg.color_state_of_charge_value ? this._socColor(socNum) : "var(--text)";
+      } else {
+        socEl.textContent = "";
+      }
+    }
+
+    const indList = Array.isArray(ents.individual) ? ents.individual : [];
+    const visibleInds = indList
+      .map((cfg) => {
+        const w = this._val(cfg.entity);
+        const connected = this._isConnected(cfg);
+        return { cfg, w, connected };
+      })
+      .filter(({ cfg, w, connected }) => cfg.display_zero !== false || connected || Math.abs(w) > 5)
+      .slice(0, 2);
+
+    const clickMap = {
+      grid: ents.grid?.entity,
+      solar: ents.solar?.entity,
+      home: ents.home?.entity,
+      battery: batCfg.entity,
+      slot0: visibleInds[0]?.cfg?.entity,
+      slot1: visibleInds[1]?.cfg?.entity,
+    };
+    this.shadowRoot.querySelectorAll(".node").forEach((el) => {
+      el.onclick = () => this._openMoreInfo(clickMap[el.dataset.role]);
+    });
+
+    [0, 1].forEach((slotIdx) => {
+      const item = visibleInds[slotIdx];
+      const node = this.shadowRoot.querySelector(`[data-role="slot${slotIdx}"]`);
+      if (!node) return;
+      if (!item) {
+        node.style.display = "none";
+        this._setFlow(`s${slotIdx}`, `p-slot-${slotIdx}`, 0, false, null, true);
+        return;
+      }
+      const { cfg, w, connected } = item;
+      node.style.display = "";
+      node.classList.toggle("connected-idle", connected && Math.abs(w) <= 5);
+      const color = cfg.color || (slotIdx === 0 ? "#4caf50" : "#ff9800");
+      node.style.borderColor = color;
+      const iconEl = node.querySelector(`[data-icon="slot${slotIdx}"]`);
+      if (iconEl) {
+        iconEl.setAttribute("icon", cfg.icon || "mdi:flash");
+        iconEl.style.color = color;
+      }
+      setText(`[data-lbl="slot${slotIdx}"]`, cfg.name || `Apparaat ${slotIdx + 1}`);
+      setText(`[data-val="slot${slotIdx}"]`, fmtPower(w));
+
+      const secEnt = cfg.secondary_info?.entity;
+      const secState = secEnt ? this._state(secEnt)?.state : null;
+      const secUnit = cfg.secondary_info?.unit_of_measurement ?? "";
+      setText(
+        `[data-sub="slot${slotIdx}"]`,
+        secState && secState !== "unavailable" && secState !== "unknown"
+          ? `${Math.round(num(secState))}${secUnit}`
+          : ""
+      );
+      this._setFlow(`s${slotIdx}`, `p-slot-${slotIdx}`, w, false, color, false);
+    });
+
+    const solarToHome = Math.min(solarW, homeW);
+    const solarRem = Math.max(0, solarW - solarToHome);
+    const solarToBat = Math.min(solarRem, batCharge);
+    const solarToGrid = Math.min(Math.max(0, solarRem - solarToBat), gridExport);
+
+    const homeAfterSolar = Math.max(0, homeW - solarToHome);
+    const batToHome = Math.min(batDischarge, homeAfterSolar);
+    const gridToHome = Math.min(gridImport, Math.max(0, homeAfterSolar - batToHome));
+
+    const gridToBat = Math.min(Math.max(0, gridImport - gridToHome), Math.max(0, batCharge - solarToBat));
+    const batToGrid = Math.min(Math.max(0, batDischarge - batToHome), Math.max(0, gridExport - solarToGrid));
+
+    this._setFlow("sh", "p-solar-home", solarToHome, false);
+    this._setFlow("sg", "p-solar-grid", solarToGrid, false);
+    this._setFlow("sb", "p-solar-bat", solarToBat, false);
+    this._setFlow("gh", "p-grid-home", gridToHome, false);
+    this._setFlow("bh", "p-bat-home", batToHome, false);
+
+    if (batToGrid > 5) {
+      this._setFlow("gb", "p-grid-bat", batToGrid, true, "var(--bat-out)");
+    } else {
+      this._setFlow("gb", "p-grid-bat", gridToBat, false, "var(--grid-out)");
+    }
+
+    const kpiGrid = this.shadowRoot.querySelector("[data-kpi-grid]");
+    const showKpis =
+      Boolean(this._config.show_battery_kpis) &&
+      Boolean(batCfg.efficiency || batCfg.voltage || batCfg.cell_imbalance);
+    if (kpiGrid) kpiGrid.style.display = showKpis ? "" : "none";
+
+    if (showKpis) {
+      const kpiEntities = {
+        efficiency: batCfg.efficiency,
+        voltage: batCfg.voltage,
+        imbalance: batCfg.cell_imbalance,
+      };
+      this.shadowRoot.querySelectorAll(".kpi").forEach((el) => {
+        el.onclick = () => this._openMoreInfo(kpiEntities[el.dataset.kpi]);
+      });
+
+      const minPower = num(this._config.efficiency_min_power_w, 50);
+      const batAbsW = Math.max(batCharge, batDischarge);
+      const effRaw = batCfg.efficiency ? this._state(batCfg.efficiency)?.state : null;
+      const effNum = effRaw && effRaw !== "unavailable" && effRaw !== "unknown" ? num(effRaw, NaN) : NaN;
+      const effTile = this.shadowRoot.querySelector('[data-kpi="efficiency"]');
+
+      if (batAbsW >= minPower && Number.isFinite(effNum)) {
+        const clamped = clamp(effNum, 0, 100);
+        if (effTile) effTile.style.setProperty("--kpi-accent", this._effColor(clamped));
+        setText('[data-kpi-val="efficiency"]', `${clamped.toFixed(1)}%`);
+        setText('[data-kpi-sub="efficiency"]', batCharge >= batDischarge ? "Laden" : "Ontladen");
+      } else {
+        if (effTile) effTile.style.setProperty("--kpi-accent", "#64748b");
+        setText('[data-kpi-val="efficiency"]', "--");
+        setText('[data-kpi-sub="efficiency"]', `Stand-by (< ${minPower} W)`);
+      }
+
+      const voltRaw = batCfg.voltage ? this._state(batCfg.voltage)?.state : null;
+      const voltNum = voltRaw && voltRaw !== "unavailable" && voltRaw !== "unknown" ? num(voltRaw, NaN) : NaN;
+      setText('[data-kpi-val="voltage"]', Number.isFinite(voltNum) ? `${voltNum.toFixed(2)} V` : "--");
+      setText('[data-kpi-sub="voltage"]', Number.isFinite(voltNum) ? `${(voltNum / 16).toFixed(3)} V/cel` : "DC-bus");
+
+      const imbMv = batCfg.cell_imbalance ? this._imbalanceMv(batCfg.cell_imbalance) : NaN;
+      const imbTile = this.shadowRoot.querySelector('[data-kpi="imbalance"]');
+      const warnMv = num(this._config.cell_imbalance_warn_mv, 15);
+      const alertMv = num(this._config.cell_imbalance_alert_mv, 50);
+
+      if (imbTile) {
+        imbTile.classList.remove("imb-ok", "imb-warn", "imb-alert");
+        if (Number.isFinite(imbMv) && imbMv >= alertMv) {
+          imbTile.classList.add("imb-alert");
+          setText('[data-kpi-sub="imbalance"]', `Alarm (≥ ${alertMv} mV)`);
+        } else if (Number.isFinite(imbMv) && imbMv >= warnMv) {
+          imbTile.classList.add("imb-warn");
+          setText('[data-kpi-sub="imbalance"]', `Let op (≥ ${warnMv} mV)`);
+        } else {
+          imbTile.classList.add("imb-ok");
+          setText('[data-kpi-sub="imbalance"]', "Binnen marge");
+        }
+      }
+      setText('[data-kpi-val="imbalance"]', Number.isFinite(imbMv) ? `${imbMv.toFixed(1)} mV` : "--");
+    }
+
+    const baseGlow = this._config.glow_intensity;
+    let statusText = "In balans";
+    let accentRgb = "100, 116, 139";
+    let factor = 0.68;
+
+    if (gridExport > 30) {
+      statusText = "Teruglevering";
+      accentRgb = "251, 191, 36";
+      factor = 1.0;
+    } else if (solarW > 50 && gridImport <= 30) {
+      statusText = "Op zon";
+      accentRgb = "251, 191, 36";
+      factor = 1.0;
+    } else if (batDischarge > 30 && gridImport <= 30) {
+      statusText = "Op accu";
+      accentRgb = "52, 211, 153";
+      factor = 1.0;
+    } else if (batCharge > 30) {
+      statusText = "Accu laadt";
+      accentRgb = "236, 72, 153";
+      factor = 1.0;
+    } else if (gridImport > 30) {
+      statusText = "Netimport";
+      accentRgb = "56, 189, 248";
+      factor = 1.0;
+    }
+
+    this.style.setProperty("--accent-rgb", accentRgb);
+    this.style.setProperty("--glow-alpha", String(+(baseGlow * factor).toFixed(3)));
+    setText("[data-status]", statusText);
+
+    const selfPct = homeW > 5 ? Math.round(Math.min(100, Math.max(0, ((homeW - gridToHome) / homeW) * 100))) : 100;
+    setText("[data-foot-self]", `${selfPct}%`);
+    setText("[data-foot-grid]", gridImport > 5 ? `+${fmtPower(gridImport)}` : gridExport > 5 ? `-${fmtPower(gridExport)}` : "0 W");
+
+    const footBatWrap = this.shadowRoot.querySelector("[data-foot-bat-wrap]");
+    if (footBatWrap) footBatWrap.style.display = showKpis ? "none" : "";
+    setText(
+      "[data-foot-bat]",
+      Number.isFinite(socNum)
+        ? `${Math.round(socNum)}% (${batDischarge > 5 ? `-${fmtPower(batDischarge)}` : batCharge > 5 ? `+${fmtPower(batCharge)}` : "idle"})`
+        : "--"
+    );
+  }
+}
+
+registerCard({
+  type: "energy-flow-card",
+  element: EnergyFlowCard,
+  name: "Live Energiebalans",
+  description: "Live energiebalans met configureerbare ambient-gloed en accu-KPI's.",
+});
+console.info(`%c ENERGY FLOW CARD v${ENERGY_FLOW_CARD_VERSION} `, "color:#07131f;background:#38bdf8;font-weight:700;padding:3px 6px;border-radius:4px");
+Object.assign(__exports, { ENERGY_FLOW_CARD_VERSION, EnergyFlowCard });
 return __exports;
   }
   };
