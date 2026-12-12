@@ -29,7 +29,7 @@ function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v));
 }
 
-function parseGlowIntensity(value, fallback = 0.32) {
+function parseGlowIntensity(value, fallback = 0) {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? clamp(n, 0, 1) : fallback;
@@ -51,6 +51,10 @@ function esc(s) {
 
 class EnergyFlowCard extends HTMLElement {
   setConfig(config) {
+    const glowIntensity = parseGlowIntensity(config?.glow_intensity, 0);
+    const ambientGlow =
+      config?.ambient_glow !== undefined ? Boolean(config.ambient_glow) : glowIntensity > 0;
+
     this._config = {
       title: "Live Energiebalans",
       subtitle: "Net · Zon · Accu · Huis",
@@ -59,10 +63,12 @@ class EnergyFlowCard extends HTMLElement {
       use_new_flow_rate_model: true,
       show_battery_kpis: true,
       efficiency_min_power_w: 50,
+      battery_idle_threshold_w: 5,
       cell_imbalance_warn_mv: 15,
       cell_imbalance_alert_mv: 50,
       ...config,
-      glow_intensity: parseGlowIntensity(config?.glow_intensity, 0.32),
+      glow_intensity: ambientGlow ? glowIntensity : 0,
+      ambient_glow: ambientGlow,
     };
     this._render();
   }
@@ -158,7 +164,7 @@ class EnergyFlowCard extends HTMLElement {
           --bat-out: #34d399;
           --home: #38bdf8;
           --accent-rgb: 56, 189, 248;
-          --glow-alpha: 0.32;
+          --glow-alpha: 0;
         }
         ha-card {
           position: relative;
@@ -172,6 +178,7 @@ class EnergyFlowCard extends HTMLElement {
           isolation: isolate;
         }
         .ambient-glow {
+          display: none;
           position: absolute;
           inset: 0;
           pointer-events: none;
@@ -183,6 +190,9 @@ class EnergyFlowCard extends HTMLElement {
             transparent 72%
           );
           transition: opacity 400ms ease;
+        }
+        ha-card.glow-enabled .ambient-glow {
+          display: block;
         }
         .header, .canvas-box, .kpi-grid, .footer {
           position: relative;
@@ -212,7 +222,6 @@ class EnergyFlowCard extends HTMLElement {
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
-          transition: background 300ms ease, border-color 300ms ease, color 300ms ease;
         }
         .icon-badge ha-icon { --mdc-icon-size: 22px; }
         .titles h2 {
@@ -237,7 +246,6 @@ class EnergyFlowCard extends HTMLElement {
           color: var(--text);
           border: 1px solid rgba(var(--accent-rgb), 0.32);
           white-space: nowrap;
-          transition: background 300ms ease, border-color 300ms ease;
         }
         .canvas-box {
           border: 1px solid var(--border);
@@ -286,7 +294,7 @@ class EnergyFlowCard extends HTMLElement {
           user-select: none;
           box-sizing: border-box;
           z-index: 2;
-          transition: opacity 200ms ease, border-style 200ms ease;
+          transition: opacity 200ms ease, border-style 200ms ease, border-color 200ms ease;
         }
         .node.small {
           width: 66px;
@@ -493,7 +501,7 @@ class EnergyFlowCard extends HTMLElement {
 
             <div class="node n-battery" data-role="battery">
               <div class="soc" data-soc="battery"></div>
-              <ha-icon icon="mdi:battery"></ha-icon>
+              <ha-icon data-icon="battery" icon="mdi:battery"></ha-icon>
               <div class="dir bat-in" data-bat-in>↓ 0 W</div>
               <div class="dir bat-out" data-bat-out>↑ 0 W</div>
               <div class="lbl">Accu</div>
@@ -621,14 +629,18 @@ class EnergyFlowCard extends HTMLElement {
     if (!this.shadowRoot || !this._hass || !this._config) return;
     const ents = this._config.entities || {};
     const batCfg = ents.battery || {};
+    const idleW = Math.max(0, num(this._config.battery_idle_threshold_w, 5));
 
     const gridW = this._val(ents.grid?.entity);
     const solarW = Math.max(0, this._val(ents.solar?.entity));
     const homeW = Math.max(0, this._val(ents.home?.entity));
 
+    // Victron/BMS: positief = ontladen, negatief = laden (tenzij invert_state: true)
     const rawBatW = this._val(batCfg.entity);
     const batCharge = batCfg.invert_state ? Math.max(0, rawBatW) : Math.max(0, -rawBatW);
     const batDischarge = batCfg.invert_state ? Math.max(0, -rawBatW) : Math.max(0, rawBatW);
+    const isCharging = batCharge > idleW && batCharge > batDischarge;
+    const isDischarging = batDischarge > idleW && batDischarge > batCharge;
 
     const gridImport = Math.max(0, gridW);
     const gridExport = Math.max(0, -gridW);
@@ -644,6 +656,27 @@ class EnergyFlowCard extends HTMLElement {
     setText('[data-val="home"]', fmtPower(homeW));
     setText("[data-bat-in]", `↓ ${fmtPower(batCharge)}`);
     setText("[data-bat-out]", `↑ ${fmtPower(batDischarge)}`);
+
+    const batNode = this.shadowRoot.querySelector('.node[data-role="battery"]');
+    const batIcon = this.shadowRoot.querySelector('[data-icon="battery"]');
+    if (batNode) {
+      batNode.style.borderColor = isCharging
+        ? "var(--bat-in)"
+        : isDischarging
+          ? "var(--bat-out)"
+          : "var(--border)";
+    }
+    if (batIcon) {
+      batIcon.setAttribute(
+        "icon",
+        isCharging ? "mdi:battery-charging" : isDischarging ? "mdi:battery-arrow-up" : "mdi:battery"
+      );
+      batIcon.style.color = isCharging
+        ? "var(--bat-in)"
+        : isDischarging
+          ? "var(--bat-out)"
+          : "var(--muted)";
+    }
 
     const socRaw = batCfg.state_of_charge ? this._state(batCfg.state_of_charge)?.state : null;
     const socNum = socRaw && socRaw !== "unavailable" && socRaw !== "unknown" ? num(socRaw, NaN) : NaN;
@@ -763,7 +796,10 @@ class EnergyFlowCard extends HTMLElement {
         const clamped = clamp(effNum, 0, 100);
         if (effTile) effTile.style.setProperty("--kpi-accent", this._effColor(clamped));
         setText('[data-kpi-val="efficiency"]', `${clamped.toFixed(1)}%`);
-        setText('[data-kpi-sub="efficiency"]', batCharge >= batDischarge ? "Laden" : "Ontladen");
+        setText(
+          '[data-kpi-sub="efficiency"]',
+          isCharging ? "Laden" : isDischarging ? "Ontladen" : "Stand-by"
+        );
       } else {
         if (effTile) effTile.style.setProperty("--kpi-accent", "#64748b");
         setText('[data-kpi-val="efficiency"]', "--");
@@ -796,7 +832,6 @@ class EnergyFlowCard extends HTMLElement {
       setText('[data-kpi-val="imbalance"]', Number.isFinite(imbMv) ? `${imbMv.toFixed(1)} mV` : "--");
     }
 
-    const baseGlow = this._config.glow_intensity;
     let statusText = "In balans";
     let accentRgb = "100, 116, 139";
     let factor = 0.68;
@@ -809,11 +844,11 @@ class EnergyFlowCard extends HTMLElement {
       statusText = "Op zon";
       accentRgb = "251, 191, 36";
       factor = 1.0;
-    } else if (batDischarge > 30 && gridImport <= 30) {
+    } else if (isDischarging && gridImport <= 30) {
       statusText = "Op accu";
       accentRgb = "52, 211, 153";
       factor = 1.0;
-    } else if (batCharge > 30) {
+    } else if (isCharging) {
       statusText = "Accu laadt";
       accentRgb = "236, 72, 153";
       factor = 1.0;
@@ -823,8 +858,15 @@ class EnergyFlowCard extends HTMLElement {
       factor = 1.0;
     }
 
+    const haCard = this.shadowRoot.querySelector("ha-card");
+    const glowEnabled = Boolean(this._config.ambient_glow) && this._config.glow_intensity > 0;
+    if (haCard) haCard.classList.toggle("glow-enabled", glowEnabled);
+
     this.style.setProperty("--accent-rgb", accentRgb);
-    this.style.setProperty("--glow-alpha", String(+(baseGlow * factor).toFixed(3)));
+    this.style.setProperty(
+      "--glow-alpha",
+      glowEnabled ? String(+(this._config.glow_intensity * factor).toFixed(3)) : "0"
+    );
     setText("[data-status]", statusText);
 
     const selfPct = homeW > 5 ? Math.round(Math.min(100, Math.max(0, ((homeW - gridToHome) / homeW) * 100))) : 100;
@@ -836,7 +878,7 @@ class EnergyFlowCard extends HTMLElement {
     setText(
       "[data-foot-bat]",
       Number.isFinite(socNum)
-        ? `${Math.round(socNum)}% (${batDischarge > 5 ? `-${fmtPower(batDischarge)}` : batCharge > 5 ? `+${fmtPower(batCharge)}` : "idle"})`
+        ? `${Math.round(socNum)}% (${isDischarging ? `-${fmtPower(batDischarge)}` : isCharging ? `+${fmtPower(batCharge)}` : "idle"})`
         : "--"
     );
   }
@@ -846,7 +888,7 @@ registerCard({
   type: "energy-flow-card",
   element: EnergyFlowCard,
   name: "Live Energiebalans",
-  description: "Live energiebalans met configureerbare ambient-gloed en accu-KPI's.",
+  description: "Live energiebalans met optionele ambient-gloed en accu-KPI's.",
 });
 console.info(`%c ENERGY FLOW CARD v${ENERGY_FLOW_CARD_VERSION} `, "color:#07131f;background:#38bdf8;font-weight:700;padding:3px 6px;border-radius:4px");
 Object.assign(__exports, { ENERGY_FLOW_CARD_VERSION, EnergyFlowCard });
