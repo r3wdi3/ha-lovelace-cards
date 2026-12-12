@@ -635,7 +635,6 @@ class EnergyFlowCard extends HTMLElement {
     const solarW = Math.max(0, this._val(ents.solar?.entity));
     const homeW = Math.max(0, this._val(ents.home?.entity));
 
-    // Victron/BMS: positief = ontladen, negatief = laden (tenzij invert_state: true)
     const rawBatW = this._val(batCfg.entity);
     const batCharge = batCfg.invert_state ? Math.max(0, rawBatW) : Math.max(0, -rawBatW);
     const batDischarge = batCfg.invert_state ? Math.max(0, -rawBatW) : Math.max(0, rawBatW);
@@ -835,18 +834,19 @@ class EnergyFlowCard extends HTMLElement {
     let statusText = "In balans";
     let accentRgb = "100, 116, 139";
     let factor = 0.68;
+    const solarCoversMajority = solarW > 50 && solarW >= homeW * 0.5 && solarW > batDischarge;
 
     if (gridExport > 30) {
       statusText = "Teruglevering";
       accentRgb = "251, 191, 36";
       factor = 1.0;
-    } else if (solarW > 50 && gridImport <= 30) {
-      statusText = "Op zon";
-      accentRgb = "251, 191, 36";
-      factor = 1.0;
-    } else if (isDischarging && gridImport <= 30) {
+    } else if (isDischarging && gridImport <= 30 && batDischarge >= solarW) {
       statusText = "Op accu";
       accentRgb = "52, 211, 153";
+      factor = 1.0;
+    } else if (solarCoversMajority && gridImport <= 30) {
+      statusText = "Op zon";
+      accentRgb = "251, 191, 36";
       factor = 1.0;
     } else if (isCharging) {
       statusText = "Accu laadt";

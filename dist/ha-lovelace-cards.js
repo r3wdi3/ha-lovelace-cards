@@ -1790,7 +1790,7 @@ class ZonneplanPriceCard extends HTMLElement {
       .stat > span { display: block; color: var(--zp-muted); font-size: 11px; font-weight: 800; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat strong { display: block; margin: 13px 0 10px; font-size: clamp(13px, 14.5cqi, 22px); line-height: 1.05; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .stat small { display: block; min-height: 15px; color: var(--zp-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+      .chart-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 14px; }
       .legend { display: flex; flex-wrap: wrap; gap: 7px 15px; min-height: 18px; color: var(--zp-muted); font-size: 11px; }
       .legend span { display: inline-flex; align-items: center; gap: 6px; }
       .legend i { width: 9px; height: 9px; border-radius: 3px; }
@@ -1830,7 +1830,8 @@ class ZonneplanPriceCard extends HTMLElement {
         .stat { min-height: 104px; padding: 12px 9px; }
         .stat strong { font-size: clamp(12px, 14cqi, 18px); }
         .stat small { font-size: 10px; }
-        .chart-top { align-items: flex-start; }
+        .chart-top { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 16px; }
+        .bare-toggle { align-self: flex-end; padding: 2px 0 6px; }
         .cheapest { grid-template-columns: auto 1fr; }
         .cheapest-price { grid-column: 2; }
         .quarter-detail { grid-template-columns: 1fr auto; }
@@ -3108,7 +3109,6 @@ class EnergyFlowCard extends HTMLElement {
     const solarW = Math.max(0, this._val(ents.solar?.entity));
     const homeW = Math.max(0, this._val(ents.home?.entity));
 
-    // Victron/BMS: positief = ontladen, negatief = laden (tenzij invert_state: true)
     const rawBatW = this._val(batCfg.entity);
     const batCharge = batCfg.invert_state ? Math.max(0, rawBatW) : Math.max(0, -rawBatW);
     const batDischarge = batCfg.invert_state ? Math.max(0, -rawBatW) : Math.max(0, rawBatW);
@@ -3308,18 +3308,19 @@ class EnergyFlowCard extends HTMLElement {
     let statusText = "In balans";
     let accentRgb = "100, 116, 139";
     let factor = 0.68;
+    const solarCoversMajority = solarW > 50 && solarW >= homeW * 0.5 && solarW > batDischarge;
 
     if (gridExport > 30) {
       statusText = "Teruglevering";
       accentRgb = "251, 191, 36";
       factor = 1.0;
-    } else if (solarW > 50 && gridImport <= 30) {
-      statusText = "Op zon";
-      accentRgb = "251, 191, 36";
-      factor = 1.0;
-    } else if (isDischarging && gridImport <= 30) {
+    } else if (isDischarging && gridImport <= 30 && batDischarge >= solarW) {
       statusText = "Op accu";
       accentRgb = "52, 211, 153";
+      factor = 1.0;
+    } else if (solarCoversMajority && gridImport <= 30) {
+      statusText = "Op zon";
+      accentRgb = "251, 191, 36";
       factor = 1.0;
     } else if (isCharging) {
       statusText = "Accu laadt";
